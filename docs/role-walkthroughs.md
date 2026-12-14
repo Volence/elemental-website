@@ -8,10 +8,12 @@ Use separate sessions with disposable local data. Keep Discord disconnected. Sta
 2. Select a time, choose casting and a style, and sign up. Reload. Check the pending role, then remove it and verify the slot reopens. Sign up again.
 3. In another session, open Production as a lead without staff-manager privileges. Check that Weekly View offers editing and that bulk creation and generation are absent.
 4. Open Assignment. Find the caster by name in the correct slot and assign them to a match included in the broadcast schedule.
-5. Reload as the caster. Check the confirmed match, role and local start time. As the lead, open Schedule Builder and compare the preview with the selected matches. Stop before sending.
-6. As a normal player, check that Production and other teams' management shortcuts are absent.
+5. Reload as the caster. Open My shifts. Check the correct lobby, role and local start time. Verify that a different crew member with no assignment cannot see this shift in My shifts.
+6. As the lead, select a single Eastern week in Schedule Builder. Compare the staff and public previews with the checked matches. Try the longest wait sort and the Due or never filter. Both previews should still include every checked match in that week. Stop before sending.
+7. In Show day, mark a previous broadcast between two internal teams as aired. Check that both teams have an extra confirmation in Stream Tracker. Undo it and verify both counts go back. A past booking without confirmation should show as unverified if the team has no confirmed history.
+8. As a normal player, check that Production and other teams' management shortcuts are absent.
 
-The `production-signups.e2e.spec.ts` walkthrough uses the caster and lead accounts below, an internal team ID in `E2E_PRODUCTION_TEAM`, and `E2E_ADMIN_EMAIL` with `E2E_ADMIN_PASSWORD` (defaults to the shared password). It creates and removes two disposable matches in January 2035. Keep those weeks clear. It checks simultaneous signups, changes to a slot, role editing, withdrawal, assignment, weekly filtering and the staff preview without posting.
+The `production-signups.e2e.spec.ts` walkthrough uses the caster and lead accounts below, an internal team ID in `E2E_PRODUCTION_TEAM`, and `E2E_ADMIN_EMAIL` with `E2E_ADMIN_PASSWORD` (defaults to the shared password). It creates and removes two disposable matches in January 2035. Keep those weeks clear. With two active teams it also creates and removes two February 2024 matches to check broadcast confirmation and crew permissions. It checks simultaneous signups, changes to a slot, role editing, withdrawal, assignment, weekly filtering and the staff preview without posting.
 
 ## Team editor and roster
 

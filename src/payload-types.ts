@@ -1711,6 +1711,10 @@ export interface Match {
      */
     opponentScore?: number | null;
   };
+  /**
+   * Broadcast time confirmed in Production.
+   */
+  broadcastAiredAt?: string | null;
   stream?: {
     /**
      * Twitch stream URL
@@ -4323,6 +4327,7 @@ export interface MatchesSelect<T extends boolean = true> {
         elmtScore?: T;
         opponentScore?: T;
       };
+  broadcastAiredAt?: T;
   stream?:
     | T
     | {

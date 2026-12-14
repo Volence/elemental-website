@@ -5,9 +5,23 @@ import { ProductionWeekFilter, useProductionWeek } from './ProductionWeekFilter'
 import { slotSignups } from '@/utilities/productionSignups'
 import { DialogA11y } from '@/admin-kit'
 import { createPortal } from 'react-dom'
+import { localSlot, useProductionNavigation } from './Workspace'
+import { useAccess } from '@/access/useAccess'
 import { useAuth } from '@payloadcms/ui'
 import { toast } from '@payloadcms/ui'
-import { AlertTriangle, Calendar, CheckCircle, Clapperboard, Clock, Eye, Globe, Lightbulb, Lock, Mic, Target, X } from 'lucide-react'
+import {
+  AlertTriangle,
+  Calendar,
+  CheckCircle,
+  Clapperboard,
+  Clock,
+  Eye,
+  Globe,
+  Lightbulb,
+  Mic,
+  Target,
+  X,
+} from 'lucide-react'
 
 interface User {
   id: number
@@ -24,7 +38,6 @@ interface Match {
   id: number
   title: string
   date: string
-  team: any
   opponent: string
   region?: string
   faceitLobby?: string
@@ -66,10 +79,10 @@ const getUserId = (user: User | number | null | undefined): number | null => {
 
 function myRoles(group: MatchGroup, id: number | null) {
   const volunteers = slotSignups<User | number>(group.matches)
-  const caster = volunteers.casters.find(c => getUserId(c.user) === id)
+  const caster = volunteers.casters.find((c) => getUserId(c.user) === id)
   return {
-    observer: volunteers.observers.some(p => getUserId(p) === id),
-    producer: volunteers.producers.some(p => getUserId(p) === id),
+    observer: volunteers.observers.some((p) => getUserId(p) === id),
+    producer: volunteers.producers.some((p) => getUserId(p) === id),
     caster: !!caster,
     casterStyle: caster?.style || undefined,
   }
@@ -77,7 +90,12 @@ function myRoles(group: MatchGroup, id: number | null) {
 
 // ─── Signup Modal Component ───
 
-function SignupModal({ matchGroup, currentUserId, onClose, onSignup }: {
+function SignupModal({
+  matchGroup,
+  currentUserId,
+  onClose,
+  onSignup,
+}: {
   matchGroup: MatchGroup
   currentUserId: number | null
   onClose: () => void
@@ -95,7 +113,9 @@ function SignupModal({ matchGroup, currentUserId, onClose, onSignup }: {
   useEffect(() => {
     setMounted(true)
     document.body.style.overflow = 'hidden'
-    return () => { document.body.style.overflow = '' }
+    return () => {
+      document.body.style.overflow = ''
+    }
   }, [])
 
   if (!matchGroup || !mounted) return null
@@ -114,9 +134,10 @@ function SignupModal({ matchGroup, currentUserId, onClose, onSignup }: {
       toast.success('Availability saved for ' + matchGroup.formattedDate)
       onClose()
     } catch (error) {
-      setSaveError(error instanceof Error ? error.message : 'Could not save availability. Please try again.')
-    }
-    finally {
+      setSaveError(
+        error instanceof Error ? error.message : 'Could not save availability. Please try again.',
+      )
+    } finally {
       submittingRef.current = false
       setSubmitting(false)
     }
@@ -125,44 +146,85 @@ function SignupModal({ matchGroup, currentUserId, onClose, onSignup }: {
   return createPortal(
     <div className="signup-modal-overlay" onClick={onClose} role="presentation">
       <DialogA11y onClose={onClose} />
-      <div className="signup-modal" role="dialog" aria-modal="true" aria-labelledby="signup-title" onClick={e => e.stopPropagation()}>
+      <div
+        className="signup-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="signup-title"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="signup-modal__header">
           <h3 id="signup-title">{editing ? 'Update availability' : 'Sign Up for Time Slot'}</h3>
-          <button className="signup-modal__close" onClick={onClose} aria-label="Close modal"><X size={16} /></button>
+          <button className="signup-modal__close" onClick={onClose} aria-label="Close modal">
+            <X size={16} />
+          </button>
         </div>
         <div className="signup-modal__body">
           <div className="signup-modal__match-info">
-            <h4><Calendar size={14} /> {matchGroup.formattedDate}</h4>
+            <h4>
+              <Calendar size={14} /> {matchGroup.formattedDate}
+            </h4>
             <p className="signup-modal__match-count">
-              {matchGroup.matches.length} match{matchGroup.matches.length > 1 ? 'es' : ''} at this time
+              {matchGroup.matches.length} match{matchGroup.matches.length > 1 ? 'es' : ''} at this
+              time
             </p>
             <div className="signup-modal__match-list">
-              {matchGroup.matches.map(match => (
-                <div key={match.id} className="signup-modal__match-item">• {match.title}</div>
+              {matchGroup.matches.map((match) => (
+                <div key={match.id} className="signup-modal__match-item">
+                  • {match.title}
+                </div>
               ))}
             </div>
             <p className="signup-modal__note">
-              <Lightbulb size={14} /> Availability covers every match in this slot. A production lead confirms assignments.
-              {editing && ' Uncheck a role to remove it. To withdraw completely, remove your last role under Pending Signups.'}
+              <Lightbulb size={14} /> Availability covers every match in this slot. A production
+              lead confirms assignments.
+              {editing &&
+                ' Uncheck a role to remove it. To withdraw completely, remove your last role in the slot list.'}
             </p>
           </div>
           <div className="signup-modal__roles">
             <label className="signup-checkbox">
-              <input type="checkbox" disabled={submitting} checked={roles.observer} onChange={e => setRoles({ ...roles, observer: e.target.checked })} />
-              <span><Eye size={14} /> I can observe</span>
+              <input
+                type="checkbox"
+                disabled={submitting}
+                checked={roles.observer}
+                onChange={(e) => setRoles({ ...roles, observer: e.target.checked })}
+              />
+              <span>
+                <Eye size={14} /> I can observe
+              </span>
             </label>
             <label className="signup-checkbox">
-              <input type="checkbox" disabled={submitting} checked={roles.producer} onChange={e => setRoles({ ...roles, producer: e.target.checked })} />
-              <span><Clapperboard size={14} /> I can produce</span>
+              <input
+                type="checkbox"
+                disabled={submitting}
+                checked={roles.producer}
+                onChange={(e) => setRoles({ ...roles, producer: e.target.checked })}
+              />
+              <span>
+                <Clapperboard size={14} /> I can produce
+              </span>
             </label>
             <label className="signup-checkbox">
-              <input type="checkbox" disabled={submitting} checked={roles.caster} onChange={e => setRoles({ ...roles, caster: e.target.checked })} />
-              <span><Mic size={14} /> I can cast</span>
+              <input
+                type="checkbox"
+                disabled={submitting}
+                checked={roles.caster}
+                onChange={(e) => setRoles({ ...roles, caster: e.target.checked })}
+              />
+              <span>
+                <Mic size={14} /> I can cast
+              </span>
             </label>
             {roles.caster && (
               <div className="signup-caster-style">
                 <label htmlFor="signup-caster-style">Casting style</label>
-                <select id="signup-caster-style" disabled={submitting} value={roles.casterStyle || ''} onChange={e => setRoles({ ...roles, casterStyle: e.target.value || undefined })}>
+                <select
+                  id="signup-caster-style"
+                  disabled={submitting}
+                  value={roles.casterStyle || ''}
+                  onChange={(e) => setRoles({ ...roles, casterStyle: e.target.value || undefined })}
+                >
                   <option value="">Not specified</option>
                   <option value="play-by-play">Play-by-Play</option>
                   <option value="color">Color</option>
@@ -172,16 +234,22 @@ function SignupModal({ matchGroup, currentUserId, onClose, onSignup }: {
             )}
           </div>
         </div>
-        {saveError && <p className="signup-modal__error" role="alert">{saveError}</p>}
+        {saveError && (
+          <p className="signup-modal__error" role="alert">
+            {saveError}
+          </p>
+        )}
         <div className="signup-modal__footer">
-          <button className="signup-modal__cancel" onClick={onClose} disabled={submitting}>Cancel</button>
+          <button className="signup-modal__cancel" onClick={onClose} disabled={submitting}>
+            Cancel
+          </button>
           <button className="signup-modal__submit" onClick={handleSubmit} disabled={submitting}>
             {submitting ? 'Saving…' : editing ? 'Save changes' : 'Sign Up'}
           </button>
         </div>
       </div>
     </div>,
-    document.body
+    document.body,
   )
 }
 
@@ -189,13 +257,26 @@ function SignupModal({ matchGroup, currentUserId, onClose, onSignup }: {
 
 export function StaffSignupsView() {
   const { user } = useAuth()
+  const { open, matchId } = useProductionNavigation()
+  const { access } = useAccess()
+  function viewShift(match: Match) {
+    open(
+      access?.departments.production === 'lead' && !match.productionWorkflow?.includeInSchedule
+        ? 'assignment'
+        : 'show',
+      match,
+    )
+  }
+  const [filter, setFilter] = useState('All slots')
   const [matches, setMatches] = useState<Match[]>([])
   const [loadError, setLoadError] = useState(false)
   const [loading, setLoading] = useState(true)
   const [selectedMatchGroup, setSelectedMatchGroup] = useState<MatchGroup | null>(null)
   const { week, setWeek, weeks, visible } = useProductionWeek(matches)
 
-  useEffect(() => { fetchMatches() }, [])
+  useEffect(() => {
+    fetchMatches()
+  }, [])
 
   const fetchMatches = async () => {
     try {
@@ -219,7 +300,12 @@ export function StaffSignupsView() {
     const response = await fetch('/api/production/staff-signup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ matchIds: group.matches.map(m => m.id), slotTime: group.dateTime, roles, replaceRoles: true }),
+      body: JSON.stringify({
+        matchIds: group.matches.map((m) => m.id),
+        slotTime: group.dateTime,
+        roles,
+        replaceRoles: true,
+      }),
     }).catch(() => null)
     if (!response?.ok) {
       const body = await response?.json().catch(() => null)
@@ -231,39 +317,54 @@ export function StaffSignupsView() {
       // Refreshing unmounts the form. Keep the draft on a temporary failure.
       throw new Error(body?.error || 'Could not save availability. Please try again.')
     }
+    if (filter === 'Open') setFilter('My week')
     await fetchMatches()
   }
 
-  const handleRemoveSignup = async (group: MatchGroup, role: 'observer' | 'producer' | 'caster') => {
+  const handleRemoveSignup = async (
+    group: MatchGroup,
+    role: 'observer' | 'producer' | 'caster',
+  ) => {
     try {
       const response = await fetch('/api/production/staff-signup', {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matchIds: group.matches.map(m => m.id), slotTime: group.dateTime, role }),
+        body: JSON.stringify({
+          matchIds: group.matches.map((m) => m.id),
+          slotTime: group.dateTime,
+          role,
+        }),
       })
       if (!response.ok) throw new Error((await response.json()).error || 'Failed to remove signup')
       toast.success('Signup removed')
-    } catch (error) { toast.error(error instanceof Error ? error.message : 'Failed to remove signup') }
-    finally { await fetchMatches() }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to remove signup')
+    } finally {
+      await fetchMatches()
+    }
   }
 
   // ─── Grouping & filtering logic ───
 
-  const currentUserId = user?.id ? (typeof user.id === 'number' ? user.id : parseInt(user.id as string, 10)) : null
+  const currentUserId = user?.id
+    ? typeof user.id === 'number'
+      ? user.id
+      : parseInt(user.id as string, 10)
+    : null
 
   const isUserSignedUp = (match: Match, userId: number | null): boolean => {
     if (!userId) return false
     const pw = match.productionWorkflow
     if (!pw) return false
     return !!(
-      pw.observerSignups?.some(u => getUserId(u) === userId) ||
-      pw.producerSignups?.some(u => getUserId(u) === userId) ||
-      pw.casterSignups?.some(c => getUserId(c.user) === userId)
+      pw.observerSignups?.some((u) => getUserId(u) === userId) ||
+      pw.producerSignups?.some((u) => getUserId(u) === userId) ||
+      pw.casterSignups?.some((c) => getUserId(c.user) === userId)
     )
   }
 
   const holdsRole = (list: (User | number)[] | null | undefined, userId: number | null): boolean =>
-    !!userId && (list ?? []).some(u => getUserId(u) === userId)
+    !!userId && (list ?? []).some((u) => getUserId(u) === userId)
 
   const isUserAssigned = (match: Match, userId: number | null): boolean => {
     if (!userId) return false
@@ -273,7 +374,7 @@ export function StaffSignupsView() {
       holdsRole(pw.assignedObservers, userId) ||
       holdsRole(pw.assignedProducers, userId) ||
       holdsRole(pw.assignedDirectors, userId) ||
-      pw.assignedCasters?.some(c => getUserId(c.user) === userId)
+      pw.assignedCasters?.some((c) => getUserId(c.user) === userId)
     )
   }
 
@@ -285,7 +386,7 @@ export function StaffSignupsView() {
     if (holdsRole(pw.assignedObservers, userId)) roles.push('Observer')
     if (holdsRole(pw.assignedProducers, userId)) roles.push('Producer')
     if (holdsRole(pw.assignedDirectors, userId)) roles.push('Director')
-    const caster = pw.assignedCasters?.find(c => getUserId(c.user) === userId)
+    const caster = pw.assignedCasters?.find((c) => getUserId(c.user) === userId)
     if (caster) roles.push(caster.style ? `Caster (${caster.style})` : 'Caster')
     return roles
   }
@@ -293,7 +394,7 @@ export function StaffSignupsView() {
   // Group matches by time
   const groupMatchesByTime = (matchList: Match[]): MatchGroup[] => {
     const grouped = new Map<string, Match[]>()
-    matchList.forEach(match => {
+    matchList.forEach((match) => {
       const dt = new Date(match.date).toISOString()
       if (!grouped.has(dt)) grouped.set(dt, [])
       grouped.get(dt)!.push(match)
@@ -303,8 +404,11 @@ export function StaffSignupsView() {
         dateTime,
         matches,
         formattedDate: new Date(dateTime).toLocaleDateString('en-US', {
-          weekday: 'short', month: 'short', day: 'numeric',
-          hour: 'numeric', minute: '2-digit',
+          weekday: 'short',
+          month: 'short',
+          day: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit',
         }),
       }))
       .sort((a, b) => new Date(a.dateTime).getTime() - new Date(b.dateTime).getTime())
@@ -313,201 +417,217 @@ export function StaffSignupsView() {
   const matchGroups = groupMatchesByTime(visible)
 
   // My signups and assignments
-  const myAssignments = visible.filter(m => isUserAssigned(m, currentUserId))
-  const assignedTimeSlots = new Set(myAssignments.map(m => new Date(m.date).toISOString()))
-  const pendingGroups = matchGroups.filter(group => !assignedTimeSlots.has(group.dateTime) &&
-    group.matches.some(m => isUserSignedUp(m, currentUserId)))
+  const myAssignments = visible.filter((m) => isUserAssigned(m, currentUserId))
+  const assignedTimeSlots = new Set(myAssignments.map((m) => new Date(m.date).toISOString()))
+  const pendingGroups = matchGroups.filter(
+    (group) =>
+      !assignedTimeSlots.has(group.dateTime) &&
+      group.matches.some((m) => isUserSignedUp(m, currentUserId)),
+  )
 
+  const upcoming =
+    myAssignments.find(
+      (m) => Date.parse(m.date) >= Date.now() && m.productionWorkflow?.includeInSchedule,
+    ) ??
+    myAssignments.find((m) => Date.parse(m.date) >= Date.now()) ??
+    myAssignments[0]
+  const shown = matchGroups.filter((g) => {
+    const mine =
+      assignedTimeSlots.has(g.dateTime) || g.matches.some((m) => isUserSignedUp(m, currentUserId))
+    return filter === 'All slots' || (filter === 'My week' ? mine : !mine)
+  })
   if (loading) {
     return <div className="production-dashboard__loading">Loading matches...</div>
   }
 
   if (loadError) {
-    return <div role="alert">Could not load time slots. <button onClick={fetchMatches}>Try again</button></div>
+    return (
+      <div role="alert">
+        Could not load time slots. <button onClick={fetchMatches}>Try again</button>
+      </div>
+    )
   }
 
   return (
-    <div className="staff-signups-v2">
-      {/* Header */}
-      <div className="staff-signups-v2__header">
+    <div className="staff-signups-v2 pw">
+      <div className="pw-head">
         <h2>Staff Signups</h2>
-        <p>Sign up once per time. A lead picks the match and role.</p>
-        <div className="staff-signups-v2__tz">
-          <Globe size={12} /> Times shown in {Intl.DateTimeFormat().resolvedOptions().timeZone.replaceAll('_', ' ')}
+        <ProductionWeekFilter week={week} setWeek={setWeek} weeks={weeks} />
+      </div>
+      <div className="pw-tiles">
+        <div className="pw-panel">
+          <strong className="pw-green">
+            <CheckCircle size={15} /> Assigned · {myAssignments.length}
+          </strong>
+          <b>{upcoming?.title || 'No assignments yet'}</b>
+          {upcoming && (
+            <>
+              <small>
+                {localSlot(upcoming.date)} ·{' '}
+                {getMyAssignedRoles(upcoming, currentUserId).join(', ')}
+              </small>
+              <button className="pw-link" onClick={() => viewShift(upcoming)}>
+                View shift →
+              </button>
+            </>
+          )}
+        </div>
+        <div className="pw-panel">
+          <strong className="pw-amber">
+            <Clock size={15} /> Pending · {pendingGroups.length}
+          </strong>
+          <b>{pendingGroups[0]?.formattedDate || 'No pending signups'}</b>
+          <button className="pw-link" onClick={() => setFilter('My week')}>
+            Review my week →
+          </button>
+        </div>
+        <div className="pw-panel">
+          <strong>Availability</strong>
+          <b>One signup per time slot</b>
+          <small>Choose any roles you can cover. A lead confirms the match and role.</small>
+          <button className="pw-link" onClick={() => setFilter('Open')}>
+            Find open slots →
+          </button>
         </div>
       </div>
-
-      <ProductionWeekFilter week={week} setWeek={setWeek} weeks={weeks} />
-
-      {/* ── My Assignments (compact pills) ── */}
-      {myAssignments.length > 0 && (
-        <div className="staff-signups-v2__section">
-          <h3 className="staff-signups-v2__section-title staff-signups-v2__section-title--confirmed">
-            <CheckCircle size={14} /> My Assignments ({myAssignments.length})
-          </h3>
-          <div className="staff-signups-v2__assignments">
-            {myAssignments.map(match => {
-              const scheduled = match.productionWorkflow?.includeInSchedule === true
-              const assignedRoles = getMyAssignedRoles(match, currentUserId)
-              return (
-                <div key={match.id} className="staff-signups-v2__assignment-row">
-                  <span className="staff-signups-v2__assignment-date">
-                    {new Date(match.date).toLocaleDateString('en-US', {
-                      weekday: 'short', month: 'short', day: 'numeric',
-                      hour: 'numeric', minute: '2-digit',
-                    })}
-                  </span>
-                  <span className="staff-signups-v2__assignment-title">{match.title}</span>
-                  {!scheduled && <span className="staff-signups-v2__awaiting">Awaiting schedule</span>}
-                  <div className="staff-signups-v2__assignment-roles">
-                    {assignedRoles.map((role, idx) => (
-                      <span key={idx} className={`staff-signups-v2__role-pill staff-signups-v2__role-pill--${scheduled ? 'confirmed' : 'pending'}`}>
-                        <Lock size={10} /> {role}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )
-            })}
-          </div>
-          <p className="staff-signups-v2__tz">Need a change? Contact your production lead to release an assigned slot.</p>
+      <div className="pw-tools">
+        <div className="pw-seg">
+          {['All slots', 'My week', 'Open'].map((t) => (
+            <button key={t} aria-pressed={filter === t} onClick={() => setFilter(t)}>
+              {t}
+            </button>
+          ))}
         </div>
-      )}
+        <small>
+          <Globe size={13} /> Times in{' '}
+          {Intl.DateTimeFormat().resolvedOptions().timeZone.replaceAll('_', ' ')}
+        </small>
+      </div>
 
-      {/* ── My Pending Signups (compact pills with remove) ── */}
-      {pendingGroups.length > 0 && (
-        <div className="staff-signups-v2__section">
-          <h3 className="staff-signups-v2__section-title staff-signups-v2__section-title--pending">
-            <Clock size={14} /> Pending Signups ({pendingGroups.length})
-          </h3>
-          <div className="staff-signups-v2__pending">
-            {pendingGroups.map(group => {
+      <div className="pw-panel">
+        <div className="pw-cap">
+          <h3>Time slots ({shown.length})</h3>
+          <small>One signup covers the whole slot.</small>
+        </div>
+        {!shown.length && <p className="pw-empty">No slots in this view.</p>}
+        <table className="pw-slots">
+          <thead>
+            <tr>
+              <th>Local time</th>
+              <th>Matchups</th>
+              <th>Volunteers</th>
+              <th>Your status</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((group) => {
+              const volunteers = slotSignups<User | number>(group.matches)
+              const assigned = group.matches.filter((m) => isUserAssigned(m, currentUserId))
+              const signed = group.matches.some((m) => isUserSignedUp(m, currentUserId))
               const roles = myRoles(group, currentUserId)
               const labels = {
-                observer: 'Observer', producer: 'Producer',
-                caster: roles.casterStyle ? `Caster (${roles.casterStyle})` : 'Caster',
+                observer: 'Observer',
+                producer: 'Producer',
+                caster: roles.casterStyle ? 'Caster (' + roles.casterStyle + ')' : 'Caster',
               }
               return (
-                <div key={group.dateTime} className="staff-signups-v2__pending-row">
-                  <span className="staff-signups-v2__pending-date">{group.formattedDate}</span>
-                  <span className="staff-signups-v2__pending-matches">
-                    {group.matches.length === 1 ? group.matches[0].title : `${group.matches.length} matches`}
-                  </span>
-                  <div className="staff-signups-v2__pending-roles">
-                    {(['observer', 'producer', 'caster'] as const).map(key => roles[key] && (
-                      <span key={key} className={`staff-signups-v2__role-pill staff-signups-v2__role-pill--pending staff-signups-v2__role-pill--${key}`}>
-                        {labels[key]}
-                        <button
-                          className="staff-signups-v2__role-remove"
-                          onClick={() => handleRemoveSignup(group, key)}
-                          aria-label={`Remove ${labels[key]} signup for ${group.formattedDate}`}
-                          title="Remove signup"
-                        >
-                          <X size={10} />
-                        </button>
+                <tr
+                  key={group.dateTime}
+                  className={group.matches.some((m) => m.id === matchId) ? 'is-focused' : ''}
+                >
+                  <td>
+                    <b>{group.formattedDate}</b>
+                    {group.matches.some((m) => m.productionWorkflow?.dateChanged) && (
+                      <small className="pw-amber">
+                        <AlertTriangle size={14} /> Rescheduled
+                      </small>
+                    )}
+                  </td>
+                  <td>
+                    {group.matches.map((m) => {
+                      const mine = assigned.includes(m)
+                      return (
+                        <div key={m.id} className={mine ? 'staff-signups-v2__assignment-row' : ''}>
+                          <span>
+                            {m.title}
+                            {m.isTournamentSlot && <Target size={13} />}
+                          </span>
+                          {mine && (
+                            <small className="pw-green">
+                              {getMyAssignedRoles(m, currentUserId).join(' · ')}
+                            </small>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </td>
+                  <td>
+                    <div className="pw-actions">
+                      <span title="Observers">
+                        <Eye size={14} /> {volunteers.observers.length}
                       </span>
-                    ))}
-                  </div>
-                </div>
+                      <span title="Producers">
+                        <Clapperboard size={14} /> {volunteers.producers.length}
+                      </span>
+                      <span title="Casters">
+                        <Mic size={14} /> {volunteers.casters.length}
+                      </span>
+                    </div>
+                  </td>
+                  <td>
+                    {assigned.length > 0 ? (
+                      <span className="pw-green">
+                        {assigned.some((m) => m.productionWorkflow?.includeInSchedule)
+                          ? 'Assigned'
+                          : 'Awaiting schedule'}
+                      </span>
+                    ) : signed ? (
+                      <>
+                        <span className="pw-amber">Signed Up</span>
+                        {(['observer', 'producer', 'caster'] as const).map(
+                          (key) =>
+                            roles[key] && (
+                              <button
+                                key={key}
+                                className="pw-role"
+                                onClick={() => handleRemoveSignup(group, key)}
+                                aria-label={`Remove ${labels[key]} signup for ${group.formattedDate}`}
+                              >
+                                {labels[key]} <X size={12} />
+                              </button>
+                            ),
+                        )}
+                      </>
+                    ) : (
+                      'Open'
+                    )}
+                  </td>
+                  <td>
+                    {assigned.length ? (
+                      assigned.map((m) => (
+                        <button key={m.id} className="pw-slot-action" onClick={() => viewShift(m)}>
+                          {assigned.length === 1 ? 'View shift' : m.title} →
+                        </button>
+                      ))
+                    ) : (
+                      <button
+                        className="pw-slot-action"
+                        onClick={() => setSelectedMatchGroup(group)}
+                      >
+                        {signed ? 'Edit roles' : '+ Sign Up'}
+                      </button>
+                    )}
+                  </td>
+                </tr>
               )
             })}
-          </div>
-        </div>
-      )}
-
-      {/* ── Available Time Slots (compact table) ── */}
-      <div className="staff-signups-v2__section">
-        <h3 className="staff-signups-v2__section-title">
-          Available Time Slots ({matchGroups.length})
-        </h3>
-        {matchGroups.length === 0 ? (
-          <div className="staff-signups-v2__empty">No upcoming time slots available for signup.</div>
-        ) : (
-          <div className="collection-list-tab__table-wrap">
-            <table className="collection-list-tab__table">
-              <thead>
-                <tr>
-                  <th>Date & Time</th>
-                  <th>Matches</th>
-                  <th style={{ textAlign: 'center' }}><Eye size={12} /> Obs</th>
-                  <th style={{ textAlign: 'center' }}><Clapperboard size={12} /> Prod</th>
-                  <th style={{ textAlign: 'center' }}><Mic size={12} /> Cast</th>
-                  <th>Status</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {matchGroups.map(group => {
-                  const volunteers = slotSignups<User | number>(group.matches)
-                  const counts = { observers: volunteers.observers.length, producers: volunteers.producers.length, casters: volunteers.casters.length }
-                  const userSignedUp = group.matches.some(m => isUserSignedUp(m, currentUserId))
-                  const userAssigned = assignedTimeSlots.has(group.dateTime)
-                  const scheduled = group.matches.some(m => m.productionWorkflow?.includeInSchedule && isUserAssigned(m, currentUserId))
-                  const hasReschedule = group.matches.some(m => m.productionWorkflow?.dateChanged)
-                  const totalSignups = counts.observers + counts.producers + counts.casters
-
-                  return (
-                    <tr key={group.dateTime} className={`collection-list-tab__row ${hasReschedule ? 'collection-list-tab__row--warning' : ''}`}>
-                      <td className="staff-signups-v2__td-date">
-                        {group.formattedDate}
-                        {hasReschedule && (
-                          <span className="staff-signups-v2__reschedule-icon" title="Rescheduled - signups were reset">
-                            <AlertTriangle size={12} />
-                          </span>
-                        )}
-                      </td>
-                      <td>
-                        <div className="staff-signups-v2__match-tags">
-                          {group.matches.map(m => (
-                            <span key={m.id} className="staff-signups-v2__match-tag">
-                              {m.title}
-                              {m.isTournamentSlot && <Target size={10} className="staff-signups-v2__slot-icon" />}
-                            </span>
-                          ))}
-                        </div>
-                      </td>
-                      <td data-label="Obs" className="staff-signups-v2__td-count">
-                        <span className={counts.observers > 0 ? 'staff-signups-v2__count--has' : 'staff-signups-v2__count--none'}>
-                          {counts.observers}
-                        </span>
-                      </td>
-                      <td data-label="Prod" className="staff-signups-v2__td-count">
-                        <span className={counts.producers > 0 ? 'staff-signups-v2__count--has' : 'staff-signups-v2__count--none'}>
-                          {counts.producers}
-                        </span>
-                      </td>
-                      <td data-label="Cast" className="staff-signups-v2__td-count">
-                        <span className={counts.casters > 0 ? 'staff-signups-v2__count--has' : 'staff-signups-v2__count--none'}>
-                          {counts.casters}
-                        </span>
-                      </td>
-                      <td>
-                        {userAssigned ? (
-                          <span className="collection-list-tab__badge collection-list-tab__badge--complete">{scheduled ? 'Assigned' : 'Awaiting schedule'}</span>
-                        ) : userSignedUp ? (
-                          <span className="collection-list-tab__badge collection-list-tab__badge--scheduled">Signed Up</span>
-                        ) : totalSignups === 0 ? (
-                          <span className="collection-list-tab__badge collection-list-tab__badge--cancelled">Needs Staff</span>
-                        ) : (
-                          <span className="collection-list-tab__badge">Open</span>
-                        )}
-                      </td>
-                      <td>
-                        {!userAssigned && <button
-                          className={`staff-signups-v2__action-btn ${userSignedUp ? 'staff-signups-v2__action-btn--active' : ''}`}
-                          onClick={() => setSelectedMatchGroup(group)}
-                        >
-                          {userSignedUp ? 'Edit roles' : 'Sign Up'}
-                        </button>}
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
+          </tbody>
+        </table>
       </div>
+      {myAssignments.length > 0 && (
+        <small>Contact your production lead to release a confirmed shift.</small>
+      )}
 
       {/* Signup Modal */}
       {selectedMatchGroup && (

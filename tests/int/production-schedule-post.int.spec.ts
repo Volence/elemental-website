@@ -365,3 +365,11 @@ describe('name-only staff', () => {
     expect(schedulePostRelevantChange(withPlaceholders, match())).toBe(true)
   })
 })
+
+it('labels both ELMT sides once and does not brand external teams as ELMT', () => {
+  const internal = match({ team2Type: 'internal', team2Internal: { name: 'ELMT' } })
+  const external = match({ team1Type: 'external', team1External: 'Rival', team: { name: 'Old' }, team2Type: 'internal', team2Internal: { name: 'Lunar' } })
+  expect(formatPublicSchedule([internal])).toContain('ELMT Dragon vs ELMT')
+  expect(formatStaffSchedule([external], {mentionStyle: 'preview'})).toContain('Rival vs ELMT Lunar')
+  expect(formatPublicSchedule([external])).not.toContain('ELMT Rival')
+})

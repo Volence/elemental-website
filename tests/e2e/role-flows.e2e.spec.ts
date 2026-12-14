@@ -41,6 +41,7 @@ test('a production lead can assign without seeing staff-only controls', async ({
   await login(page, env.E2E_LEAD)
   await page.goto(production)
   await expect(page.getByRole('heading', { name: 'Weekly View' })).toBeVisible({ timeout: 30000 })
+  if (!await page.getByText('Assignment', { exact: true }).isVisible()) await page.getByText('More ▾').click()
   await expect(page.getByText('Assignment', { exact: true })).toBeVisible()
   await expect(page.getByText(/^(Bulk Create|Add Match|Sync|Generate This Week)$/)).toHaveCount(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)

@@ -30,6 +30,7 @@ export interface SchedulePerson {
 }
 
 export interface ScheduleTeam {
+  id?: number
   name?: string | null
   region?: string | null
   rating?: string | number | null
@@ -132,7 +133,8 @@ function placeholderNames(match: ScheduleMatch, role: string): string[] {
 
 /** The ELMT side of the match, from the new fields, then the legacy one. */
 export function resolveHomeTeam(match: ScheduleMatch): ScheduleTeam | null {
-  if (match.team1Type === 'internal' && isPopulated(match.team1Internal)) return match.team1Internal
+  if (match.team1Type === 'external') return null
+  if (isPopulated(match.team1Internal)) return match.team1Internal
   if (isPopulated(match.team)) return match.team
   return null
 }
@@ -145,9 +147,13 @@ export function homeTeamName(match: ScheduleMatch): string {
   return 'TBD'
 }
 
+function broadcastHomeName(match: ScheduleMatch): string {
+  return match.team1Type === 'external' ? homeTeamName(match) : withOrgPrefix(homeTeamName(match))
+}
+
 export function opponentName(match: ScheduleMatch): string {
   if (match.team2Type === 'internal' && isPopulated(match.team2Internal) && match.team2Internal.name) {
-    return match.team2Internal.name
+    return withOrgPrefix(match.team2Internal.name)
   }
   if (match.team2Type === 'external' && match.team2External) return match.team2External
   return match.opponent || 'TBD'
@@ -206,7 +212,7 @@ function staffSection(match: ScheduleMatch, style: MentionStyle): string {
   return [
     `${discordTimestamp(match.date)}:`,
     '',
-    `${withOrgPrefix(homeTeamName(match))} vs ${opponentName(match)}`,
+    `${broadcastHomeName(match)} vs ${opponentName(match)}`,
     `FACEIT Lobby: ${match.faceitLobby || LOBBY_PLACEHOLDER}`,
     '',
     roleLine('Observer', pw.assignedObservers, (p) => mention(p, style), 'TBD', placeholderNames(match, 'observer')),
@@ -245,7 +251,7 @@ function publicSection(match: ScheduleMatch, defaultLeague: string): string {
   return [
     '─────────────────────────────────────────',
     '',
-    `## 🎮 **${withOrgPrefix(homeTeamName(match))} vs ${opponentName(match)}**`,
+    `## 🎮 **${broadcastHomeName(match)} vs ${opponentName(match)}**`,
     `🌐 ${region} / ${division} • ${league}`,
     `🕐 ${discordTimestamp(match.date)}`,
     `🎬 Stream: ${STREAM_URL}`,
@@ -387,7 +393,7 @@ export function announceButtonLabel(match: ScheduleMatch): string {
 
 /** The single "we're live" post for #stream-updates, in the wording staff already use. */
 export function formatStreamAnnouncement(match: ScheduleMatch, streamUrl: string, pingRoleId: string | null | undefined): string {
-  const text = `We're LIVE with ${withOrgPrefix(homeTeamName(match))} vs. ${opponentName(match)} on ${streamUrl}`
+  const text = `We're LIVE with ${broadcastHomeName(match)} vs. ${opponentName(match)} on ${streamUrl}`
   return pingRoleId ? `<@&${pingRoleId}> ${text}` : text
 }
 

@@ -8,7 +8,7 @@ import { authenticateWithAccess, requireDepartment } from '@/utilities/apiAuth'
  *
  * GET  -> preview text for both posts plus whether channels are configured
  *         and what is currently posted.
- * POST -> { mode: 'update' | 'new', matchIds: number[] } sends or edits the Discord messages.
+ * POST -> { mode: 'update' | 'new', matchIds: number[], week: string } sends or edits the Discord messages.
  *
  * Production leads (and staff, who read as lead everywhere) - the same people who see the
  * Schedule Builder tab.
@@ -56,14 +56,15 @@ export async function POST(request: NextRequest): Promise<Response> {
     if (!authz.ok) return authz.response
     const { payload, user } = authz
     const body = await request.json().catch(() => ({}))
-    const { mode, matchIds } = body ?? {}
-    if ((mode !== 'new' && mode !== 'update') || !Array.isArray(matchIds) || !matchIds.length ||
+    const { mode, matchIds, week } = body ?? {}
+    if (typeof week !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(week) ||
+        (mode !== 'new' && mode !== 'update') || !Array.isArray(matchIds) || !matchIds.length ||
         matchIds.length > 100 || new Set(matchIds).size !== matchIds.length ||
         !matchIds.every(id => Number.isSafeInteger(id) && id > 0)) {
       return NextResponse.json({ message: 'Reload the builder and select matches before posting.' }, { status: 400 })
     }
     const result = await postProductionSchedule(payload, {
-      mode, matchIds,
+      mode, matchIds, week,
       postedBy: (user as any).name || (user as any).email || `User #${user.id}`,
     })
     payload.logger.info(

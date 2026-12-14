@@ -12,6 +12,7 @@ import {
   scheduleMatchesWhere,
   scheduleDayStart,
   nextBroadcastWeek,
+  mondayKey,
   postIsFromEarlierWeek,
   shouldStartNewWeek,
   type MentionStyle,
@@ -167,6 +168,7 @@ export interface PostScheduleArgs {
   mode: 'update' | 'new'
   matchIds?: number[]
   postedBy?: string | null
+  week?: string
 }
 
 export interface PostScheduleResult {
@@ -188,10 +190,13 @@ export function postProductionSchedule(payload: Payload, args: PostScheduleArgs)
 
 async function writeProductionSchedule(
   payload: Payload,
-  { mode, postedBy, matchIds }: PostScheduleArgs,
+  { mode, postedBy, matchIds, week }: PostScheduleArgs,
   build?: ScheduleBuild,
 ): Promise<PostScheduleResult> {
   build ??= await buildProductionSchedule(payload, 'discord', { matchIds })
+  if (week && build.matches.some(m => mondayKey(new Date(m.date)) !== week)) {
+    throw new ScheduleSelectionChanged('A match moved outside the previewed week. Review the updated schedule.')
+  }
   if (matchIds && (build.posts.matchIds.length !== matchIds.length || matchIds.some(id => !build.posts.matchIds.includes(id)))) {
     throw new ScheduleSelectionChanged('The selection has changed. Reload the Schedule Builder and review the matches before posting.')
   }

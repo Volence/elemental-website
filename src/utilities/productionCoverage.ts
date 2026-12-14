@@ -44,7 +44,7 @@ export function roleIds(list: Rel[] | null | undefined): number[] {
   return (list ?? []).map(relId).filter((id): id is number => id !== null)
 }
 
-function casterIds(pw: ProductionRoles): number[] {
+export function casterIds(pw: ProductionRoles): number[] {
   return roleIds((pw.assignedCasters ?? []).map((c) => c?.user))
 }
 

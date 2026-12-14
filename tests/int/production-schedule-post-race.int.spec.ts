@@ -107,6 +107,19 @@ describe('postProductionSchedule', () => {
     expect((await payload.findGlobal()).schedulePost.matchIds).toBe('1')
   })
 
+  it('refuses a checked match moved to another week after preview', async () => {
+    const payload = fakePayload()
+    payload.find = async () => ({ docs: [{
+      date: '2035-01-09T19:30:00Z', id: 7, opponent: 'Rescheduled',
+      productionWorkflow: { coverageStatus: 'partial', includeInSchedule: true },
+    }] })
+    await expect(postProductionSchedule(payload, {
+      mode: 'update', matchIds: [7], week: '2035-01-01',
+    })).rejects.toThrow(/week/)
+    expect(channels.get('staff').history).toHaveLength(0)
+    expect(channels.get('public').history).toHaveLength(0)
+  })
+
   it('refuses a stale selection before sending either post', async () => {
     await expect(postProductionSchedule(fakePayload(), { mode: 'new', matchIds: [1] })).rejects.toThrow(/selection/i)
     expect(channels.get('staff').history).toHaveLength(0)

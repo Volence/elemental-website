@@ -2,6 +2,7 @@
 
 import { ProductionWeekFilter, useProductionWeek } from './ProductionWeekFilter'
 import { useProductionMatches } from './useProductionMatches'
+import { useProductionNavigation } from './Workspace'
 import { ErrorState } from '@/admin-kit'
 import React from 'react'
 import { AlertTriangle, BarChart3, Calendar, Users, XCircle } from 'lucide-react'
@@ -36,6 +37,7 @@ interface StaffWorkload {
 }
 
 export function SummaryView() {
+  const {open} = useProductionNavigation()
   const { matches: upcoming, loading, loadError, fetchMatches } = useProductionMatches<Match>()
   const { week, weeks, setWeek, visible: matches } = useProductionWeek(upcoming)
 
@@ -127,15 +129,11 @@ export function SummaryView() {
   }
 
   return (
-    <div className="production-dashboard__summary">
-      <div className="production-dashboard__header">
+    <div className="production-dashboard__summary pw">
+      <div className="pw-head">
         <h2>Production Summary</h2>
-        <p className="production-dashboard__subtitle">
-          Coverage and staff assignments for upcoming matches
-        </p>
+        <ProductionWeekFilter week={week} weeks={weeks} setWeek={setWeek} />
       </div>
-
-      <ProductionWeekFilter week={week} weeks={weeks} setWeek={setWeek} />
       <div className="summary-grid">
         {/* Coverage Overview */}
         <div className="summary-card">
@@ -247,6 +245,7 @@ export function SummaryView() {
                       })}
                     </span>
                   </div>
+                  <button type="button" className="pw-link" onClick={()=>open('assignment',match)}>Assign crew →</button>
                   <span className={`coverage-badge coverage-badge--${match.productionWorkflow?.coverageStatus || 'none'}`}>
                     {match.productionWorkflow?.coverageStatus === 'partial' ? <><AlertTriangle size={12} /> Partial</> : <><XCircle size={12} /> None</>}
                   </span>

@@ -8,6 +8,8 @@ The [production workflow](../../.github/workflows/deploy.yml) runs on pushes to 
 
 The temporary container on port 3001 uses the live database with schema push disabled. Its readiness check reads the columns needed by login, scheduling, FACEIT, scrims and PUGs. It skips bot startup, timer recovery and seeding. A failed probe leaves the old instance serving traffic. Check the server logs and apply any required database migrations separately.
 
+Before releasing the Production dashboard with Show day, apply [20261214_broadcast_airtime](../../src/migrations/20261214_broadcast_airtime.ts) to the target database. The readiness check expects the nullable column `matches.broadcast_aired_at`. Leave historical rows null until a lead confirms each broadcast. The previous application can run with the column present, so keep it during an application rollback to preserve confirmations.
+
 After the probe passes, the old instance stops before the new one starts on port 3000. Expect a brief interruption. The live readiness check also waits for the Discord gateway when a token is configured. A failed startup or readiness check restores the previous container. This restores the application only. Database writes and external posts are outside the rollback.
 
 If a host interruption leaves a container named `elemental-website-payload-previous`, inspect both containers and the status of port 3000 before retrying. The workflow preserves that fallback until the interruption is resolved.

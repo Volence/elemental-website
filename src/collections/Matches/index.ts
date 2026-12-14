@@ -111,7 +111,9 @@ export const Matches: CollectionConfig = {
           const opponentChanged = incomingOpponent !== undefined && incomingOpponent !== prevOpponent
           const externalChanged = incomingExternal !== undefined && incomingExternal !== prevExternal
           
-          if (opponentChanged && !externalChanged) {
+          if (data.team2Type === 'internal' && data.team2Internal) {
+            data.team2External = null
+          } else if (opponentChanged && !externalChanged) {
             // opponent field was edited → sync to team2External
             ;(data as any).team2External = incomingOpponent
             if (!(data as any).team2Type) (data as any).team2Type = 'external'
@@ -252,11 +254,12 @@ export const Matches: CollectionConfig = {
         
         return data
       },
-      async ({ data }) => {
+      async ({ data, originalDoc }) => {
         // Coverage and the producer/director rule live in utilities/productionCoverage so the
         // dashboard and the tests read the same definition this hook writes.
         if (data && data.productionWorkflow) {
-          const pw = data.productionWorkflow
+          // A priority-only edit must preserve coverage and existing role constraints.
+          const pw = { ...originalDoc?.productionWorkflow, ...data.productionWorkflow }
           const both = producerDirectorOverlap(pw)
           if (both.length > 0) {
             throw new APIError(
@@ -264,7 +267,7 @@ export const Matches: CollectionConfig = {
               400,
             )
           }
-          pw.coverageStatus = computeCoverageStatus(pw)
+          data.productionWorkflow.coverageStatus = computeCoverageStatus(pw)
         }
         return data
       },
@@ -509,6 +512,22 @@ export const Matches: CollectionConfig = {
           label: 'Stream & Links',
           description: 'Stream information and external links',
           fields: [
+            {
+              name: 'broadcastAiredAt',
+              type: 'date',
+              admin: { readOnly: true, description: 'Broadcast time confirmed in Production.' },
+              hooks: {
+                beforeChange: [({ value, originalDoc, siblingData }) => {
+                  if (!value || value === originalDoc?.broadcastAiredAt) return value
+                  const date = siblingData.date ?? originalDoc?.date
+                  const status = siblingData.status ?? originalDoc?.status
+                  if (status === 'cancelled' || Date.parse(date) > Date.now() || Date.parse(value) !== Date.parse(date)) {
+                    throw new APIError('Only confirm an aired broadcast at its scheduled time or later.', 400)
+                  }
+                  return value
+                }],
+              },
+            },
             {
               name: 'stream',
               type: 'group',

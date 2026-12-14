@@ -1,86 +1,205 @@
 'use client'
 
+import React, { useState } from 'react'
+import Link from 'next/link'
+import { toast } from '@payloadcms/ui'
+import {
+  ChevronDown,
+  Copy,
+  Pencil,
+  Plus,
+  Search,
+  SlidersHorizontal,
+  ArrowUpRight,
+} from 'lucide-react'
+import { ErrorState, AdminModal } from '@/admin-kit'
+import { fetchAllDocs } from '@/admin-kit/fetchAll'
+import type { Match, Team } from '@/payload-types'
 import { ProductionWeekFilter, useProductionWeek } from './ProductionWeekFilter'
 import { useProductionMatches } from './useProductionMatches'
-import { ErrorState } from '@/admin-kit'
-import React, { useState, useEffect } from 'react'
-import { Button, toast } from '@payloadcms/ui'
-import { AlertTriangle, CheckCircle, Circle, Globe, Link, Plus, RefreshCw, Target, XCircle } from 'lucide-react'
+import {
+  Coverage,
+  coverageNames,
+  groupBySlot,
+  lobbyUrl,
+  localSlot,
+  MatchName,
+  useProductionNavigation,
+} from './Workspace'
+import { matchRegionOptions } from '@/utilities/matchSearch'
+import { relId } from '@/utilities/productionCoverage'
 
-interface Team {
-  id: number
-  name: string
-  region?: string
-}
+const priorities = ['none', 'low', 'medium', 'high', 'urgent']
+const regions = matchRegionOptions.map((option) => option.value)
+const label = (s: string) => s.slice(0, 1).toUpperCase() + s.slice(1)
+type Patch = Record<string, unknown>
 
-interface Match {
-  id: number
-  title: string
-  matchType: string
-  // Legacy field (backwards compatibility)
-  team: any
-  // New flexible team fields
-  team1Type?: 'internal' | 'external'
-  team1Internal?: any
-  team1External?: string
-  team2Type?: 'internal' | 'external'
-  team2Internal?: any
-  team2External?: string
-  isTournamentSlot?: boolean
-  opponent: string
-  date: string
-  region: string
-  league: string
-  faceitLobby?: string
-  productionWorkflow?: {
-    priority: string
-    coverageStatus: string
-    isArchived: boolean
+function MatchEditor({
+  match,
+  onClose,
+  save,
+  busy,
+}: {
+  match: Match
+  onClose: () => void
+  save: (patch: Patch) => Promise<boolean>
+  busy: boolean
+}) {
+  const [teams, setTeams] = useState<Pick<Team, 'id' | 'name'>[]>([])
+  const [failed, setFailed] = useState(false)
+  const [types, setTypes] = useState([match.team1Type ?? 'internal', match.team2Type ?? 'external'])
+  const [ids, setIds] = useState([
+    relId(match.team1Internal ?? match.team),
+    relId(match.team2Internal),
+  ])
+  const [names, setNames] = useState([
+    match.team1External ?? '',
+    match.team2External ?? match.opponent ?? '',
+  ])
+  const [lobby, setLobby] = useState(match.faceitLobby ?? '')
+  const [changed, setChanged] = useState(false)
+  React.useEffect(() => {
+    const controller = new AbortController()
+    fetchAllDocs<Team>('/api/teams?sort=name&depth=0&select[name]=true', {
+      init: { signal: controller.signal },
+    })
+      .then(setTeams)
+      .catch(() => {
+        if (!controller.signal.aborted) setFailed(true)
+      })
+    return () => controller.abort()
+  }, [])
+  const submit = async () => {
+    const data: Patch = {}
+    if (lobby.trim() !== (match.faceitLobby ?? '')) data.faceitLobby = lobby.trim()
+    if (changed) {
+      const labels = types.map((t, i) =>
+        t === 'internal' ? teams.find((team) => team.id === ids[i])?.name : names[i].trim(),
+      )
+      if (!labels[0] || !labels[1]) return toast.error('Choose both teams or enter their names.')
+      if (types.every((t) => t === 'internal') && ids[0] === ids[1])
+        return toast.error('Choose two different teams.')
+      types.forEach((t, i) => {
+        data[`team${i + 1}Type`] = t
+        data[`team${i + 1}Internal`] = t === 'internal' ? ids[i] : null
+        data[`team${i + 1}External`] = t === 'external' ? labels[i] : null
+      })
+      data.team = types[0] === 'internal' ? ids[0] : null
+      data.opponent = labels[1]
+      data.title = '' // The match hook formats internal and external team names.
+    }
+    if (!Object.keys(data).length || (await save(data))) onClose()
   }
-}
-
-// Helper to get team name from new or legacy fields
-const getTeam1Name = (match: Match): React.ReactNode => {
-  // First try new flexible fields
-  if (match.team1Type === 'internal' && match.team1Internal) {
-    return match.team1Internal.name || 'ELMT Team'
-  }
-  if (match.team1Type === 'external' && match.team1External) {
-    return match.team1External
-  }
-  // Fallback to legacy field
-  if (match.team?.name) {
-    return match.team.name
-  }
-  // Tournament slot without team assigned
-  if (match.isTournamentSlot) {
-    return <><Target size={14} /> Tournament Slot</>
-  }
-  return 'TBD'
+  return (
+    <AdminModal
+      open
+      title="Edit matchup"
+      onClose={() => {
+        if (!busy) onClose()
+      }}
+      footer={
+        <>
+          <Link href={`/admin/collections/matches/${match.id}`}>Full match editor</Link>
+          <button type="button" className="pw-save" disabled={busy} onClick={submit}>
+            {busy ? 'Saving…' : 'Save changes'}
+          </button>
+        </>
+      }
+    >
+      <div className="pw-editor">
+        {failed && <p role="alert">Team list unavailable. Close and reopen to retry.</p>}
+        {(!match.matchType || match.matchType === 'team-match' || match.isTournamentSlot) &&
+          types.map((type, i) => (
+            <fieldset key={i} disabled={busy || failed}>
+              <legend>{i ? 'Opponent' : 'Team'}</legend>
+              <select
+                aria-label={i ? 'Opponent type' : 'Team type'}
+                value={type}
+                onChange={(e) => {
+                  const next = e.target.value === 'internal' ? 'internal' : 'external'
+                  setChanged(true)
+                  setTypes(types.map((t, j) => (i === j ? next : t)))
+                  if (next === 'external' && !names[i])
+                    setNames(
+                      names.map((n, j) =>
+                        i === j ? (teams.find((t) => t.id === ids[i])?.name ?? '') : n,
+                      ),
+                    )
+                }}
+              >
+                <option value="internal">ELMT</option>
+                <option value="external">External</option>
+              </select>
+              {type === 'internal' ? (
+                <select
+                  aria-label={i ? 'Opponent' : 'Team'}
+                  value={ids[i] ?? ''}
+                  onChange={(e) => {
+                    setChanged(true)
+                    setIds(ids.map((id, j) => (i === j ? Number(e.target.value) : id)))
+                  }}
+                >
+                  <option value="">Choose team</option>
+                  {teams.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  aria-label={i ? 'Opponent name' : 'Team name'}
+                  value={names[i]}
+                  onChange={(e) => {
+                    setChanged(true)
+                    setNames(names.map((n, j) => (i === j ? e.target.value : n)))
+                  }}
+                />
+              )}
+            </fieldset>
+          ))}
+        <label>
+          Lobby URL or code
+          <input disabled={busy} value={lobby} onChange={(e) => setLobby(e.target.value)} />
+        </label>
+      </div>
+    </AdminModal>
+  )
 }
 
 export function WeeklyView({ canCreate }: { canCreate: boolean }) {
-  const [teams, setTeams] = useState<Team[]>([])
   const [generating, setGenerating] = useState(false)
-  const [filterRegion, setFilterRegion] = useState('all')
-  const [filterPriority, setFilterPriority] = useState('all')
-  const [showArchived, setShowArchived] = useState(false)
-  const { matches, setMatches, loading, loadError, fetchMatches } = useProductionMatches<Match>({ archived: showArchived })
+  const [region, setRegion] = useState('')
+  const [priority, setPriority] = useState('')
+  const [search, setSearch] = useState('')
+  const [coverage, setCoverage] = useState('')
+  const [archived, setArchived] = useState(false)
+  const [missing, setMissing] = useState(false)
+  const [editing, setEditing] = useState<Match>()
+  const [saving, setSaving] = useState<number[]>([])
+  const { matches, setMatches, loading, loadError, fetchMatches } = useProductionMatches<Match>({
+    archived,
+  })
   const { visible, week, weeks, setWeek } = useProductionWeek(matches)
-  const [editingValues, setEditingValues] = useState<Record<string, any>>({})
-  const updateTimeouts = React.useRef<Record<string, NodeJS.Timeout>>({})
-
-  useEffect(() => {
-    fetchTeams()
-  }, [])
-
-  const fetchTeams = async () => {
+  const { open } = useProductionNavigation()
+  const save = async (m: Match, patch: Patch) => {
+    setSaving((ids) => [...ids, m.id])
     try {
-      const response = await fetch('/api/teams?limit=500&sort=name&depth=0')
-      const data = await response.json()
-      setTeams(data.docs || [])
-    } catch (error) {
-      console.error('Error fetching teams:', error)
+      const res = await fetch(`/api/matches/${m.id}?depth=2`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      })
+      if (!res.ok) throw new Error()
+      const { doc } = await res.json()
+      setMatches((prev) => prev.map((row) => (row.id === m.id ? doc : row)))
+      toast.success('Match updated')
+      return true
+    } catch {
+      toast.error('Could not save the match. Try again.')
+      return false
+    } finally {
+      setSaving((ids) => ids.filter((id) => id !== m.id))
     }
   }
 
@@ -90,7 +209,7 @@ export function WeeklyView({ canCreate }: { canCreate: boolean }) {
       const response = await fetch('/api/production/sync-tournament-teams', {
         method: 'POST',
       })
-      
+
       if (response.ok) {
         const result = await response.json()
         toast.success(`Synced ${result.syncedCount} team-tournament relationships`)
@@ -112,10 +231,12 @@ export function WeeklyView({ canCreate }: { canCreate: boolean }) {
       const response = await fetch('/api/production/generate-matches', {
         method: 'POST',
       })
-      
+
       if (response.ok) {
         const result = await response.json()
-        toast.success(`Created ${result.createdCount} matches, archived ${result.archivedCount} old matches`)
+        toast.success(
+          `Created ${result.createdCount} matches, archived ${result.archivedCount} old matches`,
+        )
         await fetchMatches()
       } else {
         const error = await response.json()
@@ -129,457 +250,236 @@ export function WeeklyView({ canCreate }: { canCreate: boolean }) {
     }
   }
 
-  const addManualMatch = () => {
-    // Navigate to create new match
-    window.location.href = '/admin/collections/matches/create'
-  }
-
-  // Immediate update for team selection (no debounce needed)
-  const updateTeamField = async (
-    matchId: number, 
-    teamNum: 1 | 2, 
-    type: 'internal' | 'external', 
-    value: number | string | null
-  ) => {
-    try {
-      const match = matches.find(m => m.id === matchId)
-      if (!match) return
-
-      // Build update data
-      const updateData: any = {}
-      
-      if (teamNum === 1) {
-        updateData.team1Type = type
-        if (type === 'internal') {
-          updateData.team1Internal = value
-          updateData.team1External = null
-        } else {
-          updateData.team1Internal = null
-          updateData.team1External = value
-        }
-      } else {
-        updateData.team2Type = type
-        if (type === 'internal') {
-          updateData.team2Internal = value
-          updateData.team2External = null
-        } else {
-          updateData.team2Internal = null
-          updateData.team2External = value
-        }
-        // Also update legacy opponent field for backwards compatibility
-        if (type === 'external') {
-          updateData.opponent = value
-        } else {
-          const selectedTeam = teams.find(t => t.id === value)
-          updateData.opponent = selectedTeam?.name || ''
-        }
-      }
-
-      // Update title based on team changes
-      const team1Name = teamNum === 1 
-        ? (type === 'internal' ? teams.find(t => t.id === value)?.name : value as string) || 'TBD'
-        : (match.team1Internal?.name || match.team1External || match.team?.name || 'TBD')
-      const team2Name = teamNum === 2
-        ? (type === 'internal' ? teams.find(t => t.id === value)?.name : value as string) || 'TBD'
-        : (match.opponent || 'TBD')
-      updateData.title = `${team1Name} vs ${team2Name}`
-
-      // Update local state immediately
-      setMatches(prevMatches =>
-        prevMatches.map(m => {
-          if (m.id !== matchId) return m
-          if (teamNum === 1) {
-            const selectedTeam = type === 'internal' ? teams.find(t => t.id === value) : undefined
-            return {
-              ...m,
-              team1Type: type,
-              team1Internal: selectedTeam,
-              team1External: type === 'external' ? (value as string) : undefined,
-            }
-          } else {
-            const selectedTeam = type === 'internal' ? teams.find(t => t.id === value) : undefined
-            return {
-              ...m,
-              team2Type: type,
-              team2Internal: selectedTeam,
-              team2External: type === 'external' ? (value as string) : undefined,
-              opponent: type === 'external' ? (value as string) : selectedTeam?.name || '',
-            }
-          }
-        })
-      )
-
-      const response = await fetch(`/api/matches/${matchId}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updateData),
-      })
-      if (!response.ok) throw new Error('Could not update team')
-      toast.success(teamNum === 1 ? 'Team 1 updated' : 'Opponent updated')
-    } catch (error) {
-      console.error('Error updating team:', error)
-      toast.error('Failed to update team')
-      await fetchMatches()
-    }
-  }
-
-  // Toggle team type between internal and external
-  const toggleTeamType = (matchId: number, teamNum: 1 | 2) => {
-    const match = matches.find(m => m.id === matchId)
-    if (!match) return
-    
-    const currentType = teamNum === 1 ? match.team1Type : match.team2Type
-    const newType = currentType === 'internal' ? 'external' : 'internal'
-    
-    // Preserve data when toggling: convert internal team to external name, or vice versa
-    let newValue: number | string | null = null
-    
-    if (newType === 'external') {
-      // Switching to external: use team name as text
-      if (teamNum === 1 && match.team1Internal) {
-        newValue = match.team1Internal.name || ''
-      } else if (teamNum === 2 && match.team2Internal) {
-        newValue = match.team2Internal.name || ''
-      } else if (teamNum === 2) {
-        newValue = match.opponent || ''
-      }
-    } else {
-      // Switching to internal: try to find matching team by name
-      const externalName = teamNum === 1 ? match.team1External : (match.team2External || match.opponent)
-      if (externalName) {
-        const matchingTeam = teams.find(t => 
-          t.name.toLowerCase() === externalName.toLowerCase()
-        )
-        newValue = matchingTeam?.id || null
-      }
-    }
-    
-    updateTeamField(matchId, teamNum, newType, newValue)
-  }
-
-  // Only send the edited field. A whole workflow from an older tab can
-  // overwrite signups and assignments that arrived after the weekly view loaded.
-  const updateMatchField = (matchId: number, field: 'faceitLobby' | 'priority', value: string) => {
-    const key = `${matchId}-${field}`
-    setEditingValues(prev => ({ ...prev, [key]: value }))
-    clearTimeout(updateTimeouts.current[key])
-    updateTimeouts.current[key] = setTimeout(async () => {
-      try {
-        const response = await fetch(`/api/matches/${matchId}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(field === 'priority' ? { productionWorkflow: { priority: value } } : { faceitLobby: value }),
-        })
-        if (!response.ok) throw new Error('Could not save the match')
-        const { doc } = await response.json()
-        setMatches(prev => prev.map(match => match.id === matchId ? {
-          ...match, productionWorkflow: doc.productionWorkflow, faceitLobby: doc.faceitLobby,
-        } : match))
-        toast.success('Match updated')
-      } catch {
-        toast.error('Failed to update match')
-        await fetchMatches()
-      } finally {
-        setEditingValues(prev => {
-          if (prev[key] !== value) return prev
-          const next = { ...prev }
-          delete next[key]
-          return next
-        })
-      }
-    }, field === 'priority' ? 0 : 600)
-  }
-
-  const getCoverageIcon = (status?: string) => {
-    switch (status) {
-      case 'full': return <CheckCircle size={14} style={{ color: '#22c55e' }} />
-      case 'partial': return <AlertTriangle size={14} style={{ color: '#f59e0b' }} />
-      default: return <XCircle size={14} style={{ color: '#ef4444' }} />
-    }
-  }
-
-  const getPriorityLabel = (priority?: string) => {
-    switch (priority) {
-      case 'urgent': return <span style={{ color: '#ef4444', fontWeight: 600 }}>Urgent</span>
-      case 'high': return <span style={{ color: '#f97316', fontWeight: 600 }}>High</span>
-      case 'medium': return <span style={{ color: '#f59e0b' }}>Medium</span>
-      case 'low': return <span style={{ color: 'rgba(255,255,255,0.5)' }}>Low</span>
-      default: return '-'
-    }
-  }
-
-  // Filter matches
-  const filteredMatches = visible.filter(match => {
-    if (filterRegion !== 'all' && match.region !== filterRegion) return false
-    if (filterPriority !== 'all' && match.productionWorkflow?.priority !== filterPriority) return false
-    return true
-  })
-
-  // Group by team for team matches
-  // Include matches with matchType='team-match' OR no matchType (older matches before schema change)
-  const teamMatches = filteredMatches.filter(m => m.matchType === 'team-match' || !m.matchType)
-  const orgEvents = filteredMatches.filter(m => m.matchType && m.matchType !== 'team-match')
-
-  if (loadError) return <ErrorState message="Could not load upcoming matches." onRetry={fetchMatches} />
-  if (loading) {
-    return <div className="production-dashboard__loading">Loading matches...</div>
-  }
-
+  const filtered = visible.filter(
+    (m) =>
+      (!region || region === m.region) &&
+      (!priority || priority === (m.productionWorkflow?.priority ?? 'none')) &&
+      (!missing || !m.faceitLobby) &&
+      [
+        m.title,
+        m.team1External,
+        m.team2External,
+        m.opponent,
+        ...[m.team, m.team1Internal, m.team2Internal].map((t) => typeof t === 'object' && t?.name),
+      ]
+        .join(' ')
+        .toLowerCase()
+        .includes(search.trim().toLowerCase()),
+  )
+  const rows = filtered.filter(
+    (m) => !coverage || (m.productionWorkflow?.coverageStatus ?? 'none') === coverage,
+  )
+  if (loadError)
+    return <ErrorState message="Could not load upcoming matches." onRetry={fetchMatches} />
+  if (loading) return <div className="production-dashboard__loading">Loading matches...</div>
   return (
-    <div className="production-dashboard__weekly">
-      <div className="production-dashboard__header">
-        <div className="production-dashboard__header-content">
-          <h2>Weekly View</h2>
-          <p className="production-dashboard__subtitle">
-            Review upcoming matches and update lobby details
-          </p>
-          
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem', margin: '1rem 0' }}>
-            <div className="production-dashboard__timezone-notice" style={{ margin: 0 }}>
-              <Globe size={14} /> <strong>Timezone:</strong> {Intl.DateTimeFormat().resolvedOptions().timeZone}
-            </div>
-            
-            {canCreate && <div className="production-dashboard__actions" style={{ margin: 0 }}>
-              <Button onClick={addManualMatch}>
-                <Plus size={12} /> Add Match
-              </Button>
-              <Button onClick={syncTournamentTeams} disabled={generating}>
-                {generating ? 'Syncing...' : <><Link size={12} /> Sync</>}
-              </Button>
-              <Button onClick={generateWeeklyMatches} disabled={generating}>
-                {generating ? 'Generating...' : <><RefreshCw size={12} /> Generate This Week</>}
-              </Button>
-            </div>}
+    <section className="pw">
+      <div className="pw-head">
+        <h2>Weekly View</h2>
+        <ProductionWeekFilter week={week} weeks={weeks} setWeek={setWeek} />
+        {canCreate && (
+          <div className="pw-actions">
+            <details className="pw-menu">
+              <summary>
+                <SlidersHorizontal size={15} /> Match tools <ChevronDown size={14} />
+              </summary>
+              <div>
+                <button onClick={() => open('bulk')}>Bulk create</button>
+                <button disabled={generating} onClick={syncTournamentTeams}>
+                  Sync tournament teams
+                </button>
+                <button disabled={generating || saving.length > 0} onClick={generateWeeklyMatches}>
+                  Generate this week
+                </button>
+                <small>Generation uses the current tournament week.</small>
+              </div>
+            </details>
+            <Link className="pw-primary" href="/admin/collections/matches/create">
+              <Plus size={15} />
+              Add Match
+            </Link>
           </div>
-
-          <details className="production-dashboard__instructions">
-            <summary>Quick Start Guide</summary>
-            <ol>
-              {canCreate && <li>After assigning teams to a tournament, click Sync, then Generate This Week.</li>}
-              <li>Edit opponent names and lobby codes directly in the table</li>
-              <li>Set priority levels for matches</li>
-              <li>Use Staff Signups to volunteer and Assignment to choose a crew</li>
-            </ol>
-          </details>
+        )}
+      </div>
+      <div className="pw-tools">
+        <label className="pw-search">
+          <Search size={15} />
+          <input
+            type="search"
+            value={search}
+            placeholder="Search teams or opponents"
+            aria-label="Search teams or opponents"
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </label>
+        <select aria-label="Region" value={region} onChange={(e) => setRegion(e.target.value)}>
+          <option value="">All regions</option>
+          {regions.map((r) => (
+            <option key={r}>{r}</option>
+          ))}
+        </select>
+        <select
+          aria-label="Priority"
+          value={priority}
+          onChange={(e) => setPriority(e.target.value)}
+        >
+          <option value="">All priorities</option>
+          {priorities.map((p) => (
+            <option key={p} value={p}>
+              {label(p)}
+            </option>
+          ))}
+        </select>
+        <details className="pw-menu">
+          <summary aria-label="Additional filters">
+            <SlidersHorizontal size={15} />
+            {archived || missing ? 'Filtered' : ''}
+          </summary>
+          <div>
+            <label>
+              <input
+                type="checkbox"
+                checked={archived}
+                onChange={(e) => setArchived(e.target.checked)}
+              />{' '}
+              Include archived
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={missing}
+                onChange={(e) => setMissing(e.target.checked)}
+              />{' '}
+              Missing lobby
+            </label>
+          </div>
+        </details>
+        <div className="pw-seg">
+          {['', ...Object.keys(coverageNames)].map((key) => (
+            <button
+              key={key}
+              className={`is-${key}`}
+              aria-pressed={coverage === key}
+              onClick={() => setCoverage(key)}
+            >
+              {key ? coverageNames[key as keyof typeof coverageNames] : 'All'}{' '}
+              {
+                filtered.filter(
+                  (m) => !key || key === (m.productionWorkflow?.coverageStatus ?? 'none'),
+                ).length
+              }
+            </button>
+          ))}
         </div>
       </div>
-
-      <ProductionWeekFilter week={week} weeks={weeks} setWeek={setWeek} />
-      <div className="production-dashboard__filters">
-        <label>
-          Region:
-          <select 
-            className="production-dashboard__filter-select"
-            value={filterRegion} 
-            onChange={(e) => setFilterRegion(e.target.value)}
-          >
-            <option value="all">All Regions</option>
-            <option value="NA">North America</option>
-            <option value="EMEA">EMEA</option>
-            <option value="SA">South America</option>
-            <option value="OCE">Oceania</option>
-            <option value="SEA">Southeast Asia</option>
-            <option value="APAC">Asia-Pacific</option>
-            <option value="China">China</option>
-          </select>
-        </label>
-        <label>
-          Priority:
-          <select 
-            className="production-dashboard__filter-select"
-            value={filterPriority} 
-            onChange={(e) => setFilterPriority(e.target.value)}
-          >
-            <option value="all">All Priorities</option>
-            <option value="urgent">Urgent</option>
-            <option value="high">High</option>
-            <option value="medium">Medium</option>
-            <option value="low">Low</option>
-            <option value="none">None</option>
-          </select>
-        </label>
-        <label>
-          <input 
-            type="checkbox" 
-            checked={showArchived} 
-            onChange={(e) => setShowArchived(e.target.checked)} 
-          />
-          Show Archived
-        </label>
-      </div>
-
-      <section className="production-dashboard__section">
-        <h3>Team Matches ({teamMatches.length})</h3>
-        {teamMatches.length === 0 ? (
-          <p className="production-dashboard__empty">No team matches found.{canCreate && ' Use Generate This Week to create them.'}</p>
-        ) : (
-          <div className="production-dashboard__table-wrapper">
-            <table className="production-dashboard__table">
-              <thead>
-                <tr>
-                  <th>Team</th>
-                  <th>Region</th>
-                  <th>Division</th>
-                  <th>Date/Time</th>
-                  <th>Opponent</th>
-                  <th>Lobby Code</th>
-                  <th>Priority</th>
-                  <th>Coverage</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {teamMatches.map((match) => {
-                  const priorityKey = `${match.id}-priority`
-                  const lobbyKey = `${match.id}-faceitLobby`
-                  return (
-                    <tr key={match.id}>
-                      <td className="production-dashboard__team-cell">
-                        {/* Team 1: Toggle + Dropdown/Input */}
-                        <div className="production-dashboard__team-editor">
-                          <button
-                            className={`production-dashboard__type-toggle ${match.team1Type === 'external' ? 'production-dashboard__type-toggle--external' : ''}`}
-                            onClick={() => toggleTeamType(match.id, 1)}
-                            title={match.team1Type === 'external' ? 'Switch to ELMT Team' : 'Switch to External Team'}
-                          >
-                            {match.team1Type === 'external' ? 'Other' : 'ELMT'}
-                          </button>
-                          {match.team1Type === 'external' ? (
-                            <input
-                              type="text"
-                              value={match.team1External || ''}
-                              onChange={(e) => updateTeamField(match.id, 1, 'external', e.target.value)}
-                              className="production-dashboard__inline-input"
-                              placeholder="Team name"
-                            />
-                          ) : (
-                            <select
-                              value={match.team1Internal?.id || ''}
-                              onChange={(e) => updateTeamField(match.id, 1, 'internal', e.target.value ? parseInt(e.target.value) : null)}
-                              className="production-dashboard__inline-input"
-                            >
-                              <option value="">Select team...</option>
-                              {teams.map(team => (
-                                <option key={team.id} value={team.id}>{team.name}</option>
-                              ))}
-                            </select>
-                          )}
-                        </div>
-                      </td>
-                      <td>{match.region}</td>
-                      <td>{match.league}</td>
-                      <td>{new Date(match.date).toLocaleString()}</td>
-                      <td className="production-dashboard__team-cell">
-                        {/* Team 2 / Opponent: Toggle + Dropdown/Input */}
-                        <div className="production-dashboard__team-editor">
-                          <button
-                            className={`production-dashboard__type-toggle ${match.team2Type === 'internal' ? '' : 'production-dashboard__type-toggle--external'}`}
-                            onClick={() => toggleTeamType(match.id, 2)}
-                            title={match.team2Type === 'internal' ? 'Switch to External Team' : 'Switch to ELMT Team'}
-                          >
-                            {match.team2Type === 'internal' ? 'ELMT' : 'Other'}
-                          </button>
-                          {match.team2Type === 'internal' ? (
-                            <select
-                              value={match.team2Internal?.id || ''}
-                              onChange={(e) => updateTeamField(match.id, 2, 'internal', e.target.value ? parseInt(e.target.value) : null)}
-                              className="production-dashboard__inline-input"
-                            >
-                              <option value="">Select team...</option>
-                              {teams.map(team => (
-                                <option key={team.id} value={team.id}>{team.name}</option>
-                              ))}
-                            </select>
-                          ) : (
-                            <input
-                              type="text"
-                              value={match.opponent || ''}
-                              onChange={(e) => updateTeamField(match.id, 2, 'external', e.target.value)}
-                              className="production-dashboard__inline-input"
-                              placeholder="Opponent name"
-                            />
-                          )}
-                        </div>
-                      </td>
-                      <td>
-                        <input
-                          type="text"
-                          value={editingValues[lobbyKey] ?? match.faceitLobby ?? ''}
-                          onChange={(e) => updateMatchField(match.id, 'faceitLobby', e.target.value)}
-                          className="production-dashboard__inline-input"
-                          placeholder="FACEIT lobby URL"
-                        />
-                      </td>
-                      <td>
-                        <select
-                          aria-label={`Priority for ${match.title}`}
-                          value={editingValues[priorityKey] ?? match.productionWorkflow?.priority ?? 'none'}
-                          disabled={editingValues[priorityKey] !== undefined}
-                          onChange={e => updateMatchField(match.id, 'priority', e.target.value)}
-                          className="production-dashboard__inline-select"
-                        >
-                          <option value="none">None</option>
-                          <option value="low">Low</option>
-                          <option value="medium">Medium</option>
-                          <option value="high">High</option>
-                          <option value="urgent">Urgent</option>
-                        </select>
-                      </td>
-                      <td>
-                        {getCoverageIcon(match.productionWorkflow?.coverageStatus)}
-                      </td>
-                      <td>
-                        <a href={`/admin/collections/matches/${match.id}`} target="_blank" rel="noopener noreferrer">
-                          Edit
-                        </a>
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-      <section className="production-dashboard__section">
-        <h3>Organization Events ({orgEvents.length})</h3>
-        {orgEvents.length === 0 ? (
-          <p className="production-dashboard__empty">No organization events scheduled.</p>
-        ) : (
-          <div className="production-dashboard__table-wrapper">
-            <table className="production-dashboard__table">
-              <thead>
-                <tr>
-                  <th>Event Name</th>
-                  <th>Type</th>
-                  <th>Date/Time</th>
-                  <th>Coverage</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {orgEvents.map((match) => (
-                  <tr key={match.id}>
-                    <td>{match.title}</td>
-                    <td>{match.matchType}</td>
-                    <td>{new Date(match.date).toLocaleString()}</td>
-                    <td>
-                      {getCoverageIcon(match.productionWorkflow?.coverageStatus)}
-                    </td>
-                    <td>
-                      <a href={`/admin/collections/matches/${match.id}`} target="_blank" rel="noopener noreferrer">
-                        Edit
+      <div className="pw-panel">
+        <div className="pw-line pw-cols">
+          <span>Matchup</span>
+          <span>Region</span>
+          <span>Division</span>
+          <span>Priority</span>
+          <span>Lobby</span>
+          <span>Coverage</span>
+          <span />
+        </div>
+        {groupBySlot(rows).map(([slot, items]) => (
+          <details className="pw-group" key={slot} open>
+            <summary className="pw-slot">
+              <ChevronDown size={15} />
+              {localSlot(slot)}
+              <span>
+                {items.filter((m) => m.productionWorkflow?.coverageStatus === 'full').length} of{' '}
+                {items.length} covered
+              </span>
+            </summary>
+            {items.map((m) => {
+              const url = lobbyUrl(m.faceitLobby)
+              const busy = saving.includes(m.id)
+              const pw = m.productionWorkflow
+              return (
+                <div key={m.id} className="pw-line">
+                  <button className="pw-link" onClick={() => setEditing(m)} disabled={busy}>
+                    {m.matchType && m.matchType !== 'team-match' ? (
+                      m.title
+                    ) : (
+                      <MatchName match={m} />
+                    )}
+                    {pw?.isArchived && <small>Archived</small>}
+                  </button>
+                  <span>{m.region}</span>
+                  <span>{m.league}</span>
+                  <select
+                    className={`pw-priority p-${pw?.priority}`}
+                    value={pw?.priority || 'none'}
+                    aria-label={`Priority for ${m.title}`}
+                    disabled={busy}
+                    onChange={(e) => save(m, { productionWorkflow: { priority: e.target.value } })}
+                  >
+                    {priorities.map((p) => (
+                      <option key={p} value={p}>
+                        {label(p)}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="pw-actions">
+                    {url && (
+                      <a className="pw-link" href={url} target="_blank" rel="noreferrer">
+                        FACEIT <ArrowUpRight size={13} />
                       </a>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-    </div>
+                    )}
+                    {m.faceitLobby ? (
+                      <button
+                        className="pw-link"
+                        aria-label={`Copy lobby for ${m.title}`}
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(m.faceitLobby!)
+                            toast.success('Lobby copied')
+                          } catch {
+                            setEditing(m)
+                          }
+                        }}
+                      >
+                        {!url ? 'Copy code' : ''}
+                        <Copy size={14} />
+                      </button>
+                    ) : (
+                      <button className="pw-link" disabled={busy} onClick={() => setEditing(m)}>
+                        + Add lobby
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    className="pw-link"
+                    disabled={!!pw?.isArchived}
+                    title="View crew assignments"
+                    onClick={() => open('assignment', m)}
+                  >
+                    <Coverage status={pw?.coverageStatus} />
+                  </button>
+                  <button
+                    className="pw-link"
+                    disabled={busy}
+                    aria-label={`Edit ${m.title}`}
+                    onClick={() => setEditing(m)}
+                  >
+                    <Pencil size={15} />
+                  </button>
+                </div>
+              )
+            })}
+          </details>
+        ))}
+        {!rows.length && <p className="pw-empty">No matches or events in this view.</p>}
+      </div>
+      {editing && (
+        <MatchEditor
+          match={editing}
+          busy={saving.includes(editing.id)}
+          onClose={() => setEditing(undefined)}
+          save={(data) => save(editing, data)}
+        />
+      )}
+    </section>
   )
 }
-

@@ -19,6 +19,7 @@ export async function GET() {
         (SELECT faceit_league_id FROM faceit_seasons LIMIT 0),
         (SELECT faceit_match_id FROM faceit_seasons_archived_matches LIMIT 0),
         (SELECT faceit_match_id FROM matches LIMIT 0),
+        (SELECT broadcast_aired_at FROM matches LIMIT 0),
         (SELECT faceit_room_id FROM matches LIMIT 0),
         (SELECT production_workflow_include_in_schedule FROM matches LIMIT 0),
         (SELECT schedule_type FROM discord_polls LIMIT 0),

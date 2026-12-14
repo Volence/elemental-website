@@ -1,3 +1,4 @@
+import * as broadcastAired from "./20261214_broadcast_airtime";
 import * as migration_20251217_055734 from "./20251217_055734";
 import * as migration_20260904_production_schedule_post from "./20260904_production_schedule_post";
 import * as migration_20260907_production_roles_multi from "./20260907_production_roles_multi";
@@ -359,5 +360,10 @@ export const migrations = [
     up: migration_20261010_people_reset_password_requested_at.up,
     down: migration_20261010_people_reset_password_requested_at.down,
     name: "20261010_people_reset_password_requested_at",
+  },
+  {
+    up: broadcastAired.up,
+    down: broadcastAired.down,
+    name: "20261214_broadcast_airtime",
   },
 ];
