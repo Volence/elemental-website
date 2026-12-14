@@ -89,6 +89,37 @@ describe('postProductionSchedule', () => {
     }
   })
 
+  it('updates a Sunday preview of the Monday schedule without reposting to either channel', async () => {
+    const payload = fakePayload()
+    vi.mocked(getPayload).mockResolvedValue(payload)
+    const monday = new Date('2026-12-14T15:05:00Z')
+    const sunday = Date.parse('2026-12-13T21:46:00Z')
+    const row = {
+      id: 7, date: '2026-12-14T19:00:00Z', opponent: 'Original',
+      productionWorkflow: { coverageStatus: 'partial', includeInSchedule: true },
+    }
+    payload.find = async () => ({ docs: [row] })
+    const clock = vi.spyOn(Date,'now').mockReturnValue(sunday)
+    try {
+      const original = await postProductionSchedule(payload,{mode:'new',week:'2026-12-14',matchIds:[7]})
+      clock.mockReturnValue(monday.getTime())
+      await runWeeklySchedulePostCheck(monday)
+      for(const channel of channels.values()) expect(channel.history).toHaveLength(1)
+      row.opponent = 'Updated'
+      const updated = await postProductionSchedule(payload,{mode:'update',week:'2026-12-14',matchIds:[7]})
+      expect(updated.updated).toBe(true)
+      expect(updated.staffMessageIds).toEqual(original.staffMessageIds)
+      expect(updated.publicMessageIds).toEqual(original.publicMessageIds)
+      for(const channel of channels.values()) {
+        expect(channel.history).toHaveLength(1)
+        expect(channel.history[0].content).toContain('Updated')
+      }
+      expect((await payload.findGlobal()).schedulePost.week).toBe('2026-12-14')
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('keeps the automatic broadcast post inside the Eastern week even across DST', async () => {
     const payload = fakePayload()
     vi.mocked(getPayload).mockResolvedValue(payload)

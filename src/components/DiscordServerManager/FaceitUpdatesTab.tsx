@@ -1,5 +1,6 @@
 'use client'
 
+import { currentSeasons } from '@/utilities/faceitStandings'
 import React, { useState, useEffect } from 'react'
 import { divisionRank } from '@/utilities/divisions'
 import { formatLocalDateTime } from '@/utilities/formatDateTime'
@@ -13,7 +14,6 @@ interface TeamInfo {
   division?: string
   discordEmoji?: string
   discordFaceitUpdateMessageId?: string | null
-  updatedAt: string
 }
 
 interface RefreshResult {
@@ -46,25 +46,20 @@ export default function FaceitUpdatesTab({ onAlert }: FaceitUpdatesTabProps) {
       if (response.ok) {
         const data = await response.json()
 
-        const seasonRes = await fetch('/api/faceit-seasons?pagination=false&depth=0&where[or][0][isActive][equals]=true&where[or][1][inPlayoffs][equals]=true', {
+        const seasonRes = await fetch('/api/faceit-seasons?pagination=false&depth=0&sort=-createdAt&select[archivedMatches]=false', {
           credentials: 'include',
         })
         const seasonData = seasonRes.ok ? await seasonRes.json() : { docs: [] }
-        const divisionByTeamId = new Map<number, string>()
-        for (const s of seasonData.docs) {
-          const teamId = typeof s.team === 'object' ? s.team.id : s.team
-          if (teamId && (s.isActive || !divisionByTeamId.has(teamId))) divisionByTeamId.set(teamId, s.division || '')
-        }
+        const seasons = currentSeasons(seasonData.docs)
 
         setTeams(
-          data.docs.filter((t: any) => divisionByTeamId.has(t.id)).map((t: any) => ({
+          data.docs.filter((t: any) => seasons.has(t.id)).map((t: any) => ({
             id: t.id,
             name: t.name,
             region: t.region,
-            division: divisionByTeamId.get(t.id) || '-',
+            division: seasons.get(t.id)?.division || '-',
             discordEmoji: t.discordEmoji,
             discordFaceitUpdateMessageId: t.discordFaceitUpdateMessageId,
-            updatedAt: t.updatedAt,
           })),
         )
       }

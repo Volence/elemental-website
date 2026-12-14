@@ -39,7 +39,7 @@ interface PostInfo {
     at: string | null
     by: string | null
     matchIds: number[]
-    fromEarlierWeek?: boolean
+    week: string | null
   } | null
 }
 
@@ -174,9 +174,7 @@ export function ScheduleBuilderView() {
   const staffPreview = formatStaffSchedule(matches, { mentionStyle: 'preview' })
   const publicPreview = formatPublicSchedule(matches)
   const channelsConfigured = !!postInfo && (postInfo.channels.staff || postInfo.channels.public)
-  // A post from an earlier week is not offered for updating: it sits under a week of other
-  // messages, so this week's schedule goes out fresh (the bot also does this from Monday 10:00 ET).
-  const hasPost = !!postInfo?.posted && !postInfo.posted.fromEarlierWeek
+  const hasPost = !!postInfo?.posted && postInfo.posted.week === week
 
   const removed = hasPost
     ? postInfo!.posted!.matchIds.filter((id) => !matchIds.includes(id)).length
@@ -299,10 +297,10 @@ export function ScheduleBuilderView() {
             : !channelsConfigured
               ? 'An admin needs to configure Discord destinations in Settings.'
               : hasPost
-                ? `Posted ${postInfo.posted?.at ? formatRelative(postInfo.posted.at) : ''}${postInfo.posted?.by ? ' by ' + postInfo.posted.by : ''}. Post again to add matches. Changes to published matches refresh automatically.`
-                : postInfo.posted?.fromEarlierWeek
-                  ? 'Last week’s post is still available. New posts start fresh.'
-                  : 'No schedule posted this week.'}
+                ? `Posted ${postInfo.posted?.at ? formatRelative(postInfo.posted.at) : ''}${postInfo.posted?.by ? ' by ' + postInfo.posted.by : ''}. Use Update current post to add matches. Changes to published matches refresh automatically.`
+                : postInfo.posted?.week
+                  ? `Discord is following ${weekLabel(postInfo.posted.week)}. Posting this week will start a separate message and switch automatic updates to it.`
+                  : 'No schedule posted for this week.'}
         </div>
       </div>
       {focusMatch && (
@@ -502,20 +500,14 @@ export function ScheduleBuilderView() {
                 {posting === 'new' ? 'Posting...' : 'Start a new post'}
               </Button>
             )}
-            <Button
-              buttonStyle="primary"
-              onClick={() => handlePost(hasPost ? 'update' : 'new')}
-              disabled={!!posting}
-            >
+            <Button buttonStyle="primary" onClick={() => handlePost('update')} disabled={!!posting}>
               {posting === 'update'
-                ? 'Updating...'
-                : posting === 'new' && !hasPost
-                  ? 'Posting...'
-                  : hasPost
-                    ? 'Update current post'
-                    : postInfo?.posted?.fromEarlierWeek
-                      ? 'Post selected week'
-                      : 'Post now'}
+                ? hasPost
+                  ? 'Updating...'
+                  : 'Posting...'
+                : hasPost
+                  ? 'Update current post'
+                  : 'Post selected week'}
             </Button>
           </div>
         }

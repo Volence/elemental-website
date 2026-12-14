@@ -26,6 +26,7 @@ interface SyncResult {
   matchesCreated?: number
   matchesUpdated?: number
   seasonUpdated?: boolean
+  standingsPending?: boolean
 }
 
 function discoverPlayoffChampionships(tree: any): PlayoffChampionship[] {
@@ -83,8 +84,10 @@ async function refreshChannel() {
   try {
     const { updateFaceitChannel } = await import('@/discord/services/faceitUpdates')
     await updateFaceitChannel()
+    return true
   } catch (error) {
     console.warn('[FACEIT] Channel refresh failed', error)
+    return false
   }
 }
 
@@ -131,6 +134,9 @@ export async function syncTeamData(
       const games = await prepareGames(matches, faceitTeamId, table)
       if (!row && !games.length)
         throw new Error('No standings or fixtures for this team in the saved league')
+      const standingsPending =
+        table.length === 0 &&
+        games.every((game) => game.status === 'scheduled' && Date.parse(game.date) > Date.now())
       const lastSynced = new Date().toISOString()
       const result = await writeTeamSync(payload, teamId, async (req, notices) => {
         const current = await payload.findByID({ collection: 'teams', id: teamId, depth: 1, req })
@@ -151,7 +157,8 @@ export async function syncTeamData(
           row
             ? {
                 standings: {
-                  currentRank: row.rank_start,
+                  currentRank: row.matches > 0 ? row.rank_start : null,
+                  rankEnd: row.matches > 0 ? (row.rank_end ?? null) : null,
                   totalTeams: table.length,
                   wins: row.won,
                   losses: row.lost,
@@ -188,7 +195,9 @@ export async function syncTeamData(
         seasonUpdated: !!row,
         ...(row
           ? { success: true, lastSynced }
-          : { success: false, error: 'Fixtures synced. Standings unavailable for this team.' }),
+          : standingsPending
+            ? { success: true, standingsPending: true }
+            : { success: false, error: 'Fixtures synced. Standings unavailable for this team.' }),
       }
     } catch (error) {
       return { success: false, teamId, error: message(error) }
@@ -273,6 +282,7 @@ export async function syncPlayoffs() {
       collection: 'faceit-seasons',
       pagination: false,
       depth: 1,
+      sort: '-createdAt',
       where: {
         or: [
           { isActive: { equals: true } },
@@ -283,8 +293,12 @@ export async function syncPlayoffs() {
         ],
       },
     })
+    // Only the latest season can enter playoffs once regular play closes.
+    const covered = new Set(docs.filter((s) => s.isActive).map((s) => relId(s.team)))
     const trees = new Map<string, Promise<PlayoffChampionship[]>>()
     for (const season of docs) {
+      if (!season.isActive && covered.has(relId(season.team))) continue
+      covered.add(relId(season.team))
       const sid = season.seasonId
       if (!sid || !season.faceitTeamId) continue
       if (!season.isActive && !season.inPlayoffs && season.playoffStandings?.eliminated) continue
@@ -312,7 +326,12 @@ export async function syncPlayoffs() {
               depth: 0,
               req,
             })
-            if (!saved.faceitEnabled || saved.active === false || saved.faceitWithdrawn)
+            if (
+              !saved.faceitEnabled ||
+              saved.active === false ||
+              saved.faceitWithdrawn ||
+              (relId(saved.currentFaceitSeason) && relId(saved.currentFaceitSeason) !== season.id)
+            )
               throw new Error('Team changed during playoff sync')
             const current = await payload.findByID({
               collection: 'faceit-seasons',
@@ -352,10 +371,10 @@ export async function syncPlayoffs() {
           stats.teamsInPlayoffs++
         })
       } catch (error) {
-        errors.push('Season ' + season.id + ' — ' + message(error))
+        errors.push('Season ' + season.id + ' - ' + message(error))
       }
     }
-    await refreshChannel()
+    if (!(await refreshChannel())) errors.push('Discord standings refresh failed')
   } catch (error) {
     errors.push(message(error))
   }

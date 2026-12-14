@@ -13,7 +13,7 @@ import {
   scheduleDayStart,
   nextBroadcastWeek,
   mondayKey,
-  postIsFromEarlierWeek,
+  snowflakeTime,
   shouldStartNewWeek,
   type MentionStyle,
   type ScheduleMatch,
@@ -45,6 +45,7 @@ export interface SchedulePostChannels {
 }
 
 export interface SchedulePostState {
+  week: string | null
   staffMessageIds: string[]
   publicMessageIds: string[]
   matchIds: number[]
@@ -61,9 +62,13 @@ export interface ScheduleBuild {
 
 export function readState(global: any): SchedulePostState {
   const sp = global?.schedulePost ?? {}
+  const staffMessageIds = parseMessageIds(sp.staffMessageIds)
+  const publicMessageIds = parseMessageIds(sp.publicMessageIds)
+  const firstId = staffMessageIds[0] ?? publicMessageIds[0]
   return {
-    staffMessageIds: parseMessageIds(sp.staffMessageIds),
-    publicMessageIds: parseMessageIds(sp.publicMessageIds),
+    week: sp.week || (firstId && /^\d+$/.test(firstId) ? mondayKey(snowflakeTime(firstId)) : null),
+    staffMessageIds,
+    publicMessageIds,
     matchIds: parseMessageIds(sp.matchIds).map((s) => Number(s)).filter((n) => Number.isFinite(n)),
     postedAt: sp.postedAt ?? null,
     postedBy: sp.postedBy ?? null,
@@ -152,6 +157,7 @@ async function saveState(payload: Payload, state: SchedulePostState): Promise<vo
     slug: GLOBAL_SLUG,
     data: {
       schedulePost: {
+        week: state.week,
         staffMessageIds: state.staffMessageIds.join(','),
         publicMessageIds: state.publicMessageIds.join(','),
         matchIds: state.matchIds.join(','),
@@ -206,13 +212,16 @@ async function writeProductionSchedule(
 
   const { state } = build
   const firstId = state.staffMessageIds[0] ?? state.publicMessageIds[0]
-  const replace = mode === 'new' || (!!firstId && postIsFromEarlierWeek(firstId))
+  const targetWeek = week ?? mondayKey(new Date())
+  const differentWeek = !!firstId && state.week !== targetWeek
+  const replace = mode === 'new' || differentWeek
   // A new post leaves the old one in the channel, unless that one only went out moments ago
   // (a refresh that resent the post just before a lead pressed the button).
-  const carried = (ids: string[]) => (replace && !postIsMomentsOld(ids[0]) ? [] : ids)
+  const carried = (ids: string[]) => (replace && (differentWeek || !postIsMomentsOld(ids[0])) ? [] : ids)
   const updated = !replace && (state.staffMessageIds.length > 0 || state.publicMessageIds.length > 0)
 
   const post = {
+    week: targetWeek,
     matchIds: build.posts.matchIds,
     postedAt: new Date().toISOString(),
     postedBy: postedBy ?? state.postedBy,
@@ -255,9 +264,12 @@ export async function refreshProductionSchedule(): Promise<void> {
     const schedule = await readSchedule(payload)
     const { state } = schedule
     const firstId = state.staffMessageIds[0] ?? state.publicMessageIds[0]
-    if (!firstId || postIsFromEarlierWeek(firstId) || state.matchIds.length === 0) return
-    const build = await buildProductionSchedule(payload, 'discord', { refreshing: true, schedule })
-    const result = await writeProductionSchedule(payload, { mode: 'update' }, build)
+    if (!firstId || !state.week || state.week < mondayKey(new Date()) || state.matchIds.length === 0) return
+    const monday = new Date(state.week + 'T12:00:00Z')
+    const build = await buildProductionSchedule(payload, 'discord', {
+      refreshing: true, schedule, now: monday, before: nextBroadcastWeek(monday),
+    })
+    const result = await writeProductionSchedule(payload, { mode: 'update', week: state.week }, build)
     console.log(`[ProductionSchedulePost] refreshed (${result.matchCount} matches)`)
   })
 }
@@ -328,10 +340,10 @@ export async function runWeeklySchedulePostCheck(now: Date = new Date()): Promis
       const schedule = await readSchedule(payload)
       const { state } = schedule
       const firstId = state.staffMessageIds[0] ?? state.publicMessageIds[0]
-      if (!shouldStartNewWeek(firstId, now)) return
+      if (!shouldStartNewWeek(firstId, now, state.week)) return
       const build = await buildProductionSchedule(payload, 'discord', { now, schedule, before: nextBroadcastWeek(now) })
       if (build.posts.matchIds.length === 0) return
-      const result = await writeProductionSchedule(payload, { mode: 'new', postedBy: 'Weekly auto-post' }, build)
+      const result = await writeProductionSchedule(payload, { mode: 'new', week: mondayKey(now), postedBy: 'Weekly auto-post' }, build)
       console.log(`[ProductionSchedulePost] new week posted (${result.matchCount} matches)`)
     })
   } catch (err) {

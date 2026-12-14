@@ -1250,6 +1250,10 @@ export interface FaceitSeason {
      */
     currentRank?: number | null;
     /**
+     * Last position sharing this rank
+     */
+    rankEnd?: number | null;
+    /**
      * Total teams in division
      */
     totalTeams?: number | null;
@@ -4432,6 +4436,7 @@ export interface FaceitSeasonsSelect<T extends boolean = true> {
     | T
     | {
         currentRank?: T;
+        rankEnd?: T;
         totalTeams?: T;
         wins?: T;
         losses?: T;
@@ -5399,6 +5404,7 @@ export interface ProductionDashboard {
    */
   streamPingRoleId?: string | null;
   schedulePost?: {
+    week?: string | null;
     staffMessageIds?: string | null;
     publicMessageIds?: string | null;
     matchIds?: string | null;
@@ -5680,6 +5686,7 @@ export interface ProductionDashboardSelect<T extends boolean = true> {
   schedulePost?:
     | T
     | {
+        week?: T;
         staffMessageIds?: T;
         publicMessageIds?: T;
         matchIds?: T;

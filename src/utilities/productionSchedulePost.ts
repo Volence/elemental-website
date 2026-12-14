@@ -400,8 +400,8 @@ export function formatStreamAnnouncement(match: ScheduleMatch, streamUrl: string
 /*
  * Weekly fresh post. Refreshes edit the week's messages in place, so by the end of a week the
  * public post sits under every "we're live" message. From Monday morning Eastern the schedule
- * goes out as new messages instead. The age of the post comes from its first Discord message
- * id (a snowflake carries its creation time), so no extra state is stored.
+ * goes out as new messages only when the saved broadcast week has passed.
+ * Older posts without a saved week fall back to their Discord timestamp.
  */
 
 const WEEK_TIMEZONE = 'America/New_York'
@@ -440,8 +440,9 @@ export function postIsFromEarlierWeek(firstMessageId: string, now: Date = new Da
 }
 
 /** A post exists, it belongs to an earlier week, and this week is past Monday 10:00 Eastern. */
-export function shouldStartNewWeek(firstMessageId: string | null | undefined, now: Date = new Date()): boolean {
-  if (!firstMessageId || !postIsFromEarlierWeek(firstMessageId, now)) return false
+export function shouldStartNewWeek(firstMessageId: string | null | undefined, now: Date = new Date(), postedWeek?: string | null): boolean {
+  if (!firstMessageId) return false
+  if (postedWeek ? postedWeek >= mondayKey(now) : !postIsFromEarlierWeek(firstMessageId, now)) return false
   const { weekday, hhmm } = localParts(now)
   return weekday !== 1 || hhmm >= NEW_WEEK_TIME
 }

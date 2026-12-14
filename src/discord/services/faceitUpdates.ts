@@ -1,13 +1,13 @@
-import { EmbedBuilder } from 'discord.js'
+import { currentSeasons, discordRank } from '@/utilities/faceitStandings'
+import { EmbedBuilder, PermissionFlagsBits } from 'discord.js'
 import { divisionRank } from '@/utilities/divisions'
 import { ensureDiscordClient } from '../bot'
 import { getPayload } from 'payload'
 import configPromise from '@payload-config'
 import type { Message, TextChannel } from 'discord.js'
-import type { FaceitSeason } from '@/payload-types'
+import type { Team } from '@/payload-types'
 import { withKeyedLock } from '@/utilities/keyedLock'
 import { perspective, teamColor, teamMatches } from '../utils/matchCommands'
-import { relId } from '@/utilities/productionCoverage'
 
 const REGION_ORDER = ['NA', 'EMEA', 'SA', 'OCE', 'SEA', 'APAC', 'China']
 
@@ -15,6 +15,72 @@ export async function updateFaceitChannel() {
   const channelId = process.env.DISCORD_FACEIT_UPDATES_CHANNEL
   if (!channelId) return 0
   return withKeyedLock('discord-faceit-updates', () => syncMessages(channelId))
+}
+
+// Read the channel, not the gateway cache. A send can succeed even if the
+// process stops before its ID is saved. Recover only recognizable team cards.
+async function standingsSlots(
+  channel: TextChannel,
+  botId: string,
+  teams: Team[],
+  eligible: Team[],
+) {
+  if (!channel.permissionsFor(botId)?.has(PermissionFlagsBits.ReadMessageHistory)) {
+    throw new Error('Cannot check FACEIT cards without Read Message History')
+  }
+  const tracked = new Set(teams.map((t) => t.discordFaceitUpdateMessageId))
+  const slots: Message[] = []
+  const candidates = new Map<string, Message>()
+  const names = new Set(eligible.map((t) => t.name.trim().toLowerCase()))
+  const occupied = new Set<string>()
+  let before: string | undefined
+  while (true) {
+    const page = await channel.messages.fetch({ limit: 100, before, cache: false })
+    for (const msg of page.values()) {
+      if (
+        msg.author.id !== botId ||
+        msg.content ||
+        msg.pinned ||
+        msg.interactionMetadata ||
+        msg.webhookId ||
+        msg.reference ||
+        msg.attachments?.size ||
+        msg.components?.length ||
+        msg.embeds.length !== 1
+      )
+        continue
+      const [embed] = msg.embeds
+      if (
+        !embed.fields.some((f) => f.name === 'Standings') ||
+        !embed.fields.some((f) => f.name === 'Recent Results')
+      )
+        continue
+      const title = (embed.title ?? '').trim().toLowerCase()
+      const name = names.has(title)
+        ? title
+        : title.replace(/^(?:<a?:\w+:\d+>|[^\p{L}\p{N}\s]+)\s+/u, '')
+      if (tracked.has(msg.id)) {
+        slots.push(msg)
+        occupied.add(name)
+      } else if (
+        names.has(name) &&
+        !candidates.has(name) &&
+        ['Last updated', 'Awaiting standings'].includes(embed.footer?.text ?? '') &&
+        embed.fields.every((f) => ['Standings', 'Playoffs', 'Recent Results'].includes(f.name))
+      ) {
+        candidates.set(name, msg)
+      }
+    }
+    if (page.size < 100) break
+    const next = Array.from(page.keys()).at(-1)
+    if (!next || next === before) throw new Error('Incomplete FACEIT message history')
+    before = next
+  }
+  for (const [name, message] of candidates) {
+    if (slots.length >= eligible.length) break
+    if (!occupied.has(name)) slots.push(message)
+  }
+  return slots.sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1))
 }
 
 async function syncMessages(channelId: string) {
@@ -27,20 +93,13 @@ async function syncMessages(channelId: string) {
   const teams = await payload.find({ collection: 'teams', pagination: false, depth: 0 })
   const seasons = await payload.find({
     collection: 'faceit-seasons',
+    select: { archivedMatches: false },
     pagination: false,
     depth: 0,
     sort: '-createdAt',
-    where: { or: [{ isActive: { equals: true } }, { inPlayoffs: { equals: true } }] },
   })
-  const regular = new Map<number, FaceitSeason>()
-  const playoffByTeamId = new Map<number, FaceitSeason>()
-  for (const season of seasons.docs) {
-    const id = relId(season.team)
-    if (!id) continue
-    if (season.isActive && !regular.has(id)) regular.set(id, season)
-    if (season.inPlayoffs && !playoffByTeamId.has(id)) playoffByTeamId.set(id, season)
-  }
-  const seasonFor = (id: number) => regular.get(id) ?? playoffByTeamId.get(id)
+  const seasonsByTeam = currentSeasons(seasons.docs)
+  const seasonFor = (id: number) => seasonsByTeam.get(id)
   const sortedTeams = teams.docs
     .filter((t) => t.active && t.faceitEnabled && !t.faceitWithdrawn && seasonFor(t.id))
     .sort(
@@ -50,29 +109,10 @@ async function syncMessages(channelId: string) {
         a.name.localeCompare(b.name),
     )
 
-  // Validate all tracked messages before making changes. A timeout or permissions
-  // failure does not mean the post disappeared. Never sweep unrelated bot posts.
-  const slots: Message[] = []
-  const ids = new Set(teams.docs.map((t) => t.discordFaceitUpdateMessageId))
-  for (const id of ids) {
-    if (!id) continue
-    const msg = await textChannel.messages.fetch(id).catch((error) => {
-      if (error?.code === 10008) return null
-      throw error
-    })
-    if (!msg || msg.author.id !== client.user.id || msg.content || msg.embeds.length !== 1) continue
-    const fields = msg.embeds[0].fields
-    if (
-      fields.some((f) => f.name === 'Standings') &&
-      fields.some((f) => f.name === 'Recent Results')
-    )
-      slots.push(msg)
-  }
-  slots.sort((a, b) => a.createdTimestamp - b.createdTimestamp || a.id.localeCompare(b.id))
+  const slots = await standingsSlots(textChannel, client.user.id, teams.docs, sortedTeams)
   const assignments = new Map<number, string>()
   const embeds: EmbedBuilder[] = []
   for (const team of sortedTeams) {
-    const teamData = team
     const season = seasonFor(team.id)!
     const standings = season.standings || {}
 
@@ -89,7 +129,7 @@ async function syncMessages(channelId: string) {
           { date: { greater_than_equal: weekAgo.toISOString() } },
           { date: { less_than_equal: now.toISOString() } },
           teamMatches(team.id),
-          { faceitSeasonId: { in: [season.id, playoffByTeamId.get(team.id)?.id ?? season.id] } },
+          { faceitSeasonId: { equals: season.id } },
         ],
       },
       limit: 10,
@@ -99,19 +139,18 @@ async function syncMessages(channelId: string) {
 
     // Build the embed
     const embed = new EmbedBuilder()
-      .setTitle(`${teamData.discordEmoji || ''} ${teamData.name}`.trim())
+      .setTitle(`${team.discordEmoji || ''} ${team.name}`.trim())
       .setColor(teamColor(team.brandingPrimary, 0x00d4aa))
 
     // Division and standings
-    const divisionLine = `**${season.division || 'Unranked'}** ${teamData.region || ''}`
+    const divisionLine =
+      season.seasonName || `**${season.division || 'Unranked'}** ${team.region || ''}`
     const wins = standings.wins || 0
     const losses = standings.losses || 0
-    const rank = standings.currentRank
-    const total = standings.totalTeams
 
     const standingsLines: string[] = [divisionLine]
     standingsLines.push(`Record: **${wins}-${losses}**`)
-    if (rank && total) standingsLines.push(`Rank: **#${rank}** of ${total}`)
+    standingsLines.push('Rank: ' + discordRank(standings))
     if (standings.points != null) standingsLines.push(`Points: **${standings.points}**`)
 
     embed.addFields({
@@ -121,8 +160,8 @@ async function syncMessages(channelId: string) {
     })
 
     // Playoff info if applicable
-    const playoffSeason = playoffByTeamId.get(team.id)
-    if (playoffSeason) {
+    if (season.inPlayoffs) {
+      const playoffSeason = season
       const pw = playoffSeason.playoffStandings?.wins || 0
       const pl = playoffSeason.playoffStandings?.losses || 0
       const eliminated = playoffSeason.playoffStandings?.eliminated
@@ -175,14 +214,14 @@ async function syncMessages(channelId: string) {
     } else {
       embed.addFields({
         name: 'Recent Results',
-        value: 'No matches this week',
+        value: 'No completed matches in the last 7 days',
         inline: false,
       })
     }
 
     // Last synced timestamp
+    embed.setFooter({ text: season.lastSynced ? 'Last updated' : 'Awaiting standings' })
     if (season.lastSynced) {
-      embed.setFooter({ text: 'Last updated' })
       embed.setTimestamp(new Date(season.lastSynced))
     }
 

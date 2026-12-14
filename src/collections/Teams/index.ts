@@ -831,6 +831,7 @@ export const Teams: CollectionConfig = {
         // Only the card service assigns or clears message IDs. A stale form must not restore an old slot.
         if (operation === 'update' && !req.context?.skipDiscordUpdate) {
           data.discordCardMessageId = originalDoc?.discordCardMessageId
+          data.discordFaceitUpdateMessageId = originalDoc?.discordFaceitUpdateMessageId
         }
 
         // Cache logo filename for fast list view display

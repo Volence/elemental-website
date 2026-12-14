@@ -90,6 +90,7 @@ export async function failCronJob(
   payload: Payload,
   cronJobRunId: number | string,
   errorMessage: string,
+  summary?: Record<string, unknown>,
 ): Promise<void> {
   try {
     const endTime = new Date()
@@ -112,6 +113,7 @@ export async function failCronJob(
         endTime: endTime.toISOString(),
         duration,
         errors: errorMessage,
+        summary,
       },
       overrideAccess: true,
     })

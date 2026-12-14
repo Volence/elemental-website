@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { buildProductionSchedule, postProductionSchedule, ScheduleSelectionChanged } from '@/discord/services/productionSchedulePost'
-import { postIsFromEarlierWeek } from '@/utilities/productionSchedulePost'
+import { mondayKey } from '@/utilities/productionSchedulePost'
 import { authenticateWithAccess, requireDepartment } from '@/utilities/apiAuth'
 
 /**
@@ -29,7 +29,6 @@ export async function GET(request: NextRequest): Promise<Response> {
     if (!authz.ok) return authz.response
     const { payload } = authz
     const build = await buildProductionSchedule(payload, 'preview')
-    const firstId = build.state.staffMessageIds[0] ?? build.state.publicMessageIds[0]
     return NextResponse.json({
       staff: build.posts.staff,
       public: build.posts.public,
@@ -40,7 +39,8 @@ export async function GET(request: NextRequest): Promise<Response> {
             at: build.state.postedAt,
             by: build.state.postedBy,
             matchIds: build.state.matchIds,
-            fromEarlierWeek: !!firstId && postIsFromEarlierWeek(firstId),
+            week: build.state.week,
+            fromEarlierWeek: !!build.state.week && build.state.week < mondayKey(new Date()),
           }
         : null,
     })

@@ -1,11 +1,11 @@
 'use client'
 
 import React, { useState, useEffect } from 'react'
-import Link from 'next/link'
 
 interface Standing {
   season: string
-  rank: number
+  rank: number | null
+  tied?: boolean
   totalTeams: number
   record: string
   wins: number
@@ -136,7 +136,7 @@ export default function CompetitiveSection({ teamId }: CompetitiveSectionProps) 
             <div>
               <div className="text-sm text-slate-400 uppercase tracking-wide mb-1">Rank</div>
               <div className="text-3xl font-bold text-white">
-                {standing.rank ?? '—'} {standing.totalTeams != null && <span className="text-lg text-slate-400 font-normal">of {standing.totalTeams}</span>}
+                {standing.rank ? (standing.tied ? 'Tied ' : '') + standing.rank : 'Pending'} {standing.rank != null && standing.totalTeams != null && <span className="text-lg text-slate-400 font-normal">of {standing.totalTeams}</span>}
               </div>
             </div>
             <div>
@@ -148,7 +148,7 @@ export default function CompetitiveSection({ teamId }: CompetitiveSectionProps) 
         )}
 
         {/* Playoff Section */}
-        {playoff && (() => {
+        {playoff && !withdrawn && (() => {
           const playoffUpcoming = scheduledMatches.filter(m => m.isPlayoff)
           const playoffResults = recentResults.filter(m => m.isPlayoff)
 

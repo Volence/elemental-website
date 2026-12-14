@@ -1,3 +1,4 @@
+import { discordRank } from '@/utilities/faceitStandings'
 import { fetchStageStandings } from '@/utilities/faceitApi'
 import { commandTeam, matchDay, perspective, sendEmbeds, teamColor, teamMatches } from '../utils/matchCommands'
 import type { Match } from '@/payload-types'
@@ -102,8 +103,6 @@ export async function handleCastingSheet(interaction: ChatInputCommandInteractio
             const standings = ourSeason.standings || {}
             const wins = standings.wins || 0
             const losses = standings.losses || 0
-            const rank = standings.currentRank
-            const total = standings.totalTeams
 
             const lines: string[] = []
             if (matchData.isPlayoff && ourSeason.playoffStandings) {
@@ -111,8 +110,7 @@ export async function handleCastingSheet(interaction: ChatInputCommandInteractio
               lines.push(`Playoffs **${wins ?? 0}-${losses ?? 0}**`)
             }
             lines.push(`Record: **${wins}-${losses}**`)
-            if (rank && total) lines.push(`Rank: **#${rank}** of ${total}`)
-            else if (rank) lines.push(`Rank: **#${rank}**`)
+            lines.push('Rank: ' + discordRank(standings))
 
             embed.addFields({
               name: `${withOrgPrefix(team.name)} FaceIt`,
@@ -130,7 +128,7 @@ export async function handleCastingSheet(interaction: ChatInputCommandInteractio
       let opponentTeamId: string | null = null
       let opponentWins: number | null = null
       let opponentLosses: number | null = null
-      let opponentRank: number | null = null
+      let opponentRank: string | null = null
 
       if (ourSeason?.stageId || ourSeason?.faceitLeague?.stageId) {
         try {
@@ -150,7 +148,10 @@ export async function handleCastingSheet(interaction: ChatInputCommandInteractio
               opponentWins = opponentEntry.won ?? null
               opponentLosses = opponentEntry.lost ?? null
               opponentTeamId = opponentEntry.premade_team_id || null
-              opponentRank = opponentEntry.rank_start ?? null
+              opponentRank = discordRank({
+                currentRank: opponentEntry.rank_start, rankEnd: opponentEntry.rank_end,
+                matchesPlayed: opponentEntry.matches, wins: opponentEntry.won, losses: opponentEntry.lost,
+              })
             }
           }
         } catch {
@@ -227,7 +228,7 @@ export async function handleCastingSheet(interaction: ChatInputCommandInteractio
       // Opponent FaceIt record with rank
       if (opponentWins !== null && opponentLosses !== null) {
         const lines: string[] = [`Record: **${opponentWins}-${opponentLosses}**`]
-        if (opponentRank) lines.push(`Rank: **#${opponentRank}**`)
+        if (opponentRank) lines.push("Rank: " + opponentRank)
         embed.addFields({
           name: `${opponentName} FaceIt`,
           value: lines.join('\n'),

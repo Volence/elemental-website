@@ -1,3 +1,4 @@
+import { currentSeasons, discordRank } from '@/utilities/faceitStandings'
 import { teamColor, teamProfileUrl } from './matchCommands'
 import { EmbedBuilder } from 'discord.js'
 import type { Payload } from 'payload'
@@ -53,31 +54,23 @@ export async function buildEnhancedTeamEmbed(team: any, payload: Payload): Promi
   }
 
   // Fetch and display FaceIt stats if available
-  if (team.faceitEnabled && team.faceitTeamId) {
+  if (team.faceitEnabled && team.faceitTeamId && !team.faceitWithdrawn) {
     try {
       const seasons = await payload.find({
-        collection: 'faceit-seasons',
-        where: {
-          team: { equals: team.id },
-          isActive: { equals: true },
-        },
-        limit: 1,
+        collection: 'faceit-seasons', select: { archivedMatches: false },
+        where: { team: { equals: team.id } },
+        pagination: false, depth: 0, sort: '-createdAt',
       })
-
-      if (seasons.docs.length) {
-        const season = seasons.docs[0]
+      const season = currentSeasons(seasons.docs).get(team.id)
+      if (season) {
         const standings = season.standings || {}
         const wins = standings.wins || 0
         const losses = standings.losses || 0
-        const rank = standings.currentRank
-        const total = standings.totalTeams
 
         const faceitInfo: string[] = []
         faceitInfo.push(`**${season.division || 'Unranked'}** ${season.region || ''}`)
         faceitInfo.push(`Record: **${wins}-${losses}**`)
-        if (rank && total) {
-          faceitInfo.push(`Rank: **#${rank}** of ${total}`)
-        }
+        faceitInfo.push('Rank: ' + discordRank(standings))
 
         embed.addFields({
           name: 'Faceit Competitive',
@@ -86,18 +79,8 @@ export async function buildEnhancedTeamEmbed(team: any, payload: Payload): Promi
         })
       }
 
-      // Check for playoff season (may be separate from active regular season)
-      const playoffSeasons = await payload.find({
-        collection: 'faceit-seasons',
-        where: {
-          team: { equals: team.id },
-          inPlayoffs: { equals: true },
-        },
-        limit: 1,
-      })
-
-      if (playoffSeasons.docs.length) {
-        const ps = playoffSeasons.docs[0] as any
+      if (season?.inPlayoffs) {
+        const ps = season
         const pw = ps.playoffStandings?.wins || 0
         const pl = ps.playoffStandings?.losses || 0
         const eliminated = ps.playoffStandings?.eliminated

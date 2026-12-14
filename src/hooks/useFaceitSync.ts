@@ -12,6 +12,7 @@ interface LeagueData {
 }
 
 interface SyncResult {
+  standingsPending?: boolean
   lastSynced?: string
   success: boolean
   matchesUpdated?: number
@@ -119,11 +120,12 @@ export function useFaceitSync({
 
       if (generation.current !== version) return
       if (result.success) {
-        setMessage(
-          `✓ Sync successful! Updated ${result.matchesUpdated || 0} matches, created ${result.matchesCreated || 0} new matches.`
+        setMessage(result.standingsPending
+          ? 'Fixtures synced. FACEIT has not published standings for this division yet.'
+          : `✓ Sync successful! Updated ${result.matchesUpdated || 0} matches, created ${result.matchesCreated || 0} new matches.`
         )
         setError(false)
-        setLastSynced(result.lastSynced ?? null)
+        if (result.lastSynced) setLastSynced(result.lastSynced)
       } else {
         setMessage(`✗ Sync failed: ${result.error || 'Unknown error'}`)
         setError(true)

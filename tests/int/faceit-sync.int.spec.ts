@@ -1,3 +1,4 @@
+import { GET as publicStandings } from '@/app/api/faceit/standings/[teamId]/route'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GET as publicMatches } from '@/app/api/faceit/matches/[teamId]/route'
 
@@ -363,4 +364,85 @@ it('rejects an upstream that repeats the same standings page', async () => {
   table.push(...table)
   expect((await sync()).error).toMatch(/Repeated/)
   expect(payload.update).not.toHaveBeenCalled()
+})
+
+it('reports unpublished tables separately from failures for upcoming fixtures', async () => {
+  games = [
+    {
+      ...game,
+      status: 'scheduled',
+      winner: undefined,
+      origin: { id: 'new', schedule: Math.floor(Date.now() / 1000) + 86400 },
+    },
+  ]
+  table = []
+  expect(await sync()).toMatchObject({
+    success: true,
+    standingsPending: true,
+    seasonUpdated: false,
+    matchesCreated: 1,
+  })
+  expect(writes('faceit-seasons')[0].data).not.toHaveProperty('lastSynced')
+})
+
+it('stores the end of a shared ranking and leaves unplayed teams unranked', async () => {
+  table = [{ ...standing, rank_start: 1, rank_end: 2 }, table[1]]
+  await sync()
+  expect(writes('faceit-seasons')[0].data.standings).toMatchObject({ currentRank: 1, rankEnd: 2 })
+  table = [{ ...standing, won: 0, lost: 0, matches: 0, rank_start: 1, rank_end: 2 }, table[1]]
+  await sync()
+  expect(writes('faceit-seasons').at(-1).data.standings).toMatchObject({
+    currentRank: null,
+    rankEnd: null,
+  })
+})
+
+it('keeps the previous playoffs in history and out of current results and syncs', async () => {
+  seasons = [
+    season,
+    {
+      ...season,
+      id: 39,
+      seasonName: 'Season 11',
+      seasonId: 'old',
+      isActive: false,
+      inPlayoffs: true,
+    },
+  ]
+  const params = Promise.resolve({ teamId: '1' })
+  const req = new Request('http://localhost/')
+  const result = await (await publicStandings(req, { params })).json()
+  expect(result.currentSeason.season).toBe('Season 12')
+  expect(result.playoff).toBeNull()
+  expect(result.historicalSeasons.map((s: { season: string }) => s.season)).toEqual(['Season 11'])
+  await publicMatches(req, { params })
+  const queries = payload.find.mock.calls.filter(([q]) => q.collection === 'matches')
+  expect(queries.length).toBeGreaterThan(0)
+  for (const [q] of queries) {
+    expect(q.where.and).toContainEqual({ faceitSeasonId: { equals: season.id } })
+  }
+  expect((await syncPlayoffs()).teamsChecked).toBe(1)
+})
+
+it('reports a failed Discord refresh separately from the standings fetch', async () => {
+  refresh.mockRejectedValueOnce(new Error('Read Message History missing'))
+  expect(await syncPlayoffs()).toMatchObject({
+    success: false,
+    error: expect.stringContaining('Discord'),
+  })
+})
+
+it('does not revive an old playoff bracket after a newer season closes', async () => {
+  seasons = [
+    { ...season, isActive: false },
+    { ...season, id: 39, isActive: false, inPlayoffs: true },
+  ]
+  const result = await (
+    await publicStandings(new Request('http://localhost/'), {
+      params: Promise.resolve({ teamId: '1' }),
+    })
+  ).json()
+  expect(result.currentSeason).toBeNull()
+  expect(result.playoff).toBeNull()
+  expect(result.historicalSeasons).toHaveLength(2)
 })

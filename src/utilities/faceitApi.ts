@@ -7,6 +7,7 @@ export interface Standing {
   premade_team_id: string
   name: string
   rank_start: number
+  rank_end?: number
   points: number
   won: number
   lost: number

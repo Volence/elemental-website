@@ -1,3 +1,4 @@
+import { currentSeasons } from '@/utilities/faceitStandings'
 import { perspective, teamMatches } from '@/discord/utils/matchCommands'
 import { relId } from '@/utilities/productionCoverage'
 import type { Where } from 'payload'
@@ -36,20 +37,13 @@ export async function GET(
     const filters: Where[] = [teamMatches(teamId)]
     if (seasonParam === 'current') {
       const { docs } = await payload.find({
-        collection: 'faceit-seasons', depth: 0, pagination: false, sort: '-createdAt',
-        where: { team: { equals: teamId }, or: [
-          { isActive: { equals: true } }, { inPlayoffs: { equals: true } },
-        ] },
+        collection: 'faceit-seasons', select: { archivedMatches: false }, depth: 0, pagination: false, sort: '-createdAt',
+        where: { team: { equals: teamId } },
       })
-      const active = docs.find(s => s.isActive)
-      const playoffs = docs.find(s => s.inPlayoffs)
-      const seasons: Where[] = []
-      if (active) seasons.push({ faceitSeasonId: { equals: active.id } })
-      if (playoffs && playoffs.id !== active?.id) seasons.push({
-        faceitSeasonId: { equals: playoffs.id }, isPlayoff: { equals: true },
-      })
-      if (!seasons.length) return NextResponse.json({ scheduled: [], results: [] })
-      filters.push({ or: seasons })
+      const current = currentSeasons(docs).get(teamId)
+      if (!current) return NextResponse.json({ scheduled: [], results: [] })
+      filters.push({ faceitSeasonId: { equals: current.id } })
+      if (!current.isActive) filters.push({ isPlayoff: { equals: true } })
     } else {
       const id = Number(seasonParam)
       if (!Number.isSafeInteger(id) || id <= 0) return NextResponse.json({ error: 'Invalid season ID' }, { status: 400 })

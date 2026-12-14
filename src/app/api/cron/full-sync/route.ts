@@ -44,7 +44,7 @@ export async function POST(request: Request) {
     const summary = {
       success: overallSuccess,
       teamsTotal: total,
-      syncResults: { successful, failed },
+      syncResults: { successful, failed, standingsPending: results.filter(r => r.standingsPending).length },
       matchStats: {
         created: matchesCreated + playoffs.matchesCreated,
         updated: matchesUpdated + playoffs.matchesUpdated,
@@ -56,7 +56,7 @@ export async function POST(request: Request) {
         await completeCronJob(payload, cronJobRunId, summary)
       } else {
         const errorMsg = [failed && failed + ' of ' + total + ' teams failed to sync', playoffs.error].filter(Boolean).join(', ')
-        await failCronJob(payload, cronJobRunId, errorMsg)
+        await failCronJob(payload, cronJobRunId, errorMsg, summary)
       }
     }
     

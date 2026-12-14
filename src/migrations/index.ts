@@ -1,3 +1,5 @@
+import * as scheduleWeek from "./20261214_schedule_week";
+import * as faceitRankEnd from "./20261214_faceit_rank_end";
 import * as broadcastAired from "./20261214_broadcast_airtime";
 import * as migration_20251217_055734 from "./20251217_055734";
 import * as migration_20260904_production_schedule_post from "./20260904_production_schedule_post";
@@ -365,5 +367,15 @@ export const migrations = [
     up: broadcastAired.up,
     down: broadcastAired.down,
     name: "20261214_broadcast_airtime",
+  },
+  {
+    up: faceitRankEnd.up,
+    down: faceitRankEnd.down,
+    name: "20261214_faceit_rank_end",
+  },
+  {
+    up: scheduleWeek.up,
+    down: scheduleWeek.down,
+    name: "20261214_schedule_week",
   },
 ];

@@ -184,6 +184,11 @@ export const FaceitSeasons: CollectionConfig = {
               },
             },
             {
+              name: 'rankEnd',
+              type: 'number',
+              admin: { description: 'Last position sharing this rank' },
+            },
+            {
               name: 'totalTeams',
               type: 'number',
               admin: {
@@ -447,6 +452,7 @@ export const FaceitSeasons: CollectionConfig = {
           prevStandings.wins !== newStandings.wins ||
           prevStandings.losses !== newStandings.losses ||
           prevStandings.currentRank !== newStandings.currentRank ||
+          prevStandings.rankEnd !== newStandings.rankEnd ||
           prevStandings.totalTeams !== newStandings.totalTeams
         
         if (!standingsChanged) return

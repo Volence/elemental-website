@@ -98,6 +98,7 @@ export const ProductionDashboard: GlobalConfig = {
       type: 'group',
       admin: { hidden: true },
       fields: [
+        { name: 'week', type: 'text' },
         { name: 'staffMessageIds', type: 'text' },
         { name: 'publicMessageIds', type: 'text' },
         { name: 'matchIds', type: 'text' },

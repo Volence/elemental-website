@@ -1,3 +1,4 @@
+import { currentSeasons, discordRank } from '@/utilities/faceitStandings'
 import { commandTeam, teamColor } from '../utils/matchCommands'
 import type { ChatInputCommandInteraction } from 'discord.js'
 import { EmbedBuilder } from 'discord.js'
@@ -24,12 +25,11 @@ export async function handleTeamFaceit(interaction: ChatInputCommandInteraction)
 
     // Fetch current FaceIt season data
     const seasons = await payload.find({
-      collection: 'faceit-seasons',
+      collection: 'faceit-seasons', select: { archivedMatches: false },
       where: {
         team: {
           equals: team.id,
         },
-        or: [{ isActive: { equals: true } }, { inPlayoffs: { equals: true } }],
       },
       sort: '-createdAt', depth: 0, pagination: false,
     })
@@ -47,11 +47,13 @@ export async function handleTeamFaceit(interaction: ChatInputCommandInteraction)
       }
     }
 
-    if (!seasons.docs.length) {
+    const season = currentSeasons(seasons.docs).get(team.id)
+    if (team.faceitWithdrawn) {
+      embed.setDescription('Withdrawn from competition.')
+    } else if (!season) {
       embed.setDescription('No active FaceIt season found.')
     } else {
-      const season = seasons.docs.find(s => s.isActive) ?? seasons.docs[0]
-      const playoff = seasons.docs.find(s => s.inPlayoffs)
+      const playoff = season.inPlayoffs ? season : null
       const standings = season.standings || {}
 
       // Build stats description
@@ -86,11 +88,7 @@ export async function handleTeamFaceit(interaction: ChatInputCommandInteraction)
       }
 
       // Ranking from standings
-      if (standings.currentRank && standings.totalTeams) {
-        stats.push(`**Rank**\n#${standings.currentRank} of ${standings.totalTeams}`)
-      } else if (standings.currentRank) {
-        stats.push(`**Rank**\n#${standings.currentRank}`)
-      }
+      stats.push('**Rank**\n' + discordRank(standings))
 
       // Points from standings
       if (standings.points != null) {
