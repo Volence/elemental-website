@@ -3,22 +3,22 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { ProductionWeekFilter, useProductionWeek } from './ProductionWeekFilter'
 import { slotSignups } from '@/utilities/productionSignups'
-import { DialogA11y } from '@/admin-kit'
-import { createPortal } from 'react-dom'
+import { AdminModal } from '@/admin-kit'
 import { localSlot, useProductionNavigation } from './Workspace'
 import { useAccess } from '@/access/useAccess'
-import { useAuth } from '@payloadcms/ui'
-import { toast } from '@payloadcms/ui'
+import { toast, useAuth } from '@payloadcms/ui'
 import {
   AlertTriangle,
   Calendar,
+  Check,
   CheckCircle,
+  ChevronDown,
   Clapperboard,
   Clock,
   Eye,
   Globe,
-  Lightbulb,
   Mic,
+  Swords,
   Target,
   X,
 } from 'lucide-react'
@@ -90,6 +90,12 @@ function myRoles(group: MatchGroup, id: number | null) {
 
 // ─── Signup Modal Component ───
 
+const signupRoles = [
+  { key: 'observer', label: 'Observer', Icon: Eye },
+  { key: 'producer', label: 'Producer', Icon: Clapperboard },
+  { key: 'caster', label: 'Caster', Icon: Mic },
+] as const
+
 function SignupModal({
   matchGroup,
   currentUserId,
@@ -108,24 +114,12 @@ function SignupModal({
   const [saveError, setSaveError] = useState('')
   // Guards the submit synchronously; the `submitting` state only disables the button after a render.
   const submittingRef = useRef(false)
-  const [mounted, setMounted] = useState(false)
-
-  useEffect(() => {
-    setMounted(true)
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.body.style.overflow = ''
-    }
-  }, [])
-
-  if (!matchGroup || !mounted) return null
+  const [showMatches, setShowMatches] = useState(false)
+  const hasRole = signupRoles.some(({ key }) => roles[key])
+  const { matches } = matchGroup
 
   const handleSubmit = async () => {
-    if (!roles.observer && !roles.producer && !roles.caster) {
-      toast.error('Please select at least one role')
-      return
-    }
-    if (submittingRef.current) return
+    if (!hasRole || submittingRef.current) return
     setSaveError('')
     submittingRef.current = true
     setSubmitting(true)
@@ -143,113 +137,99 @@ function SignupModal({
     }
   }
 
-  return createPortal(
-    <div className="signup-modal-overlay" onClick={onClose} role="presentation">
-      <DialogA11y onClose={onClose} />
-      <div
-        className="signup-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="signup-title"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="signup-modal__header">
-          <h3 id="signup-title">{editing ? 'Update availability' : 'Sign Up for Time Slot'}</h3>
-          <button className="signup-modal__close" onClick={onClose} aria-label="Close modal">
-            <X size={16} />
-          </button>
-        </div>
-        <div className="signup-modal__body">
-          <div className="signup-modal__match-info">
-            <h4>
-              <Calendar size={14} /> {matchGroup.formattedDate}
-            </h4>
-            <p className="signup-modal__match-count">
-              {matchGroup.matches.length} match{matchGroup.matches.length > 1 ? 'es' : ''} at this
-              time
-            </p>
-            <div className="signup-modal__match-list">
-              {matchGroup.matches.map((match) => (
-                <div key={match.id} className="signup-modal__match-item">
-                  • {match.title}
-                </div>
-              ))}
-            </div>
-            <p className="signup-modal__note">
-              <Lightbulb size={14} /> Availability covers every match in this slot. A production
-              lead confirms assignments.
-              {editing &&
-                ' Uncheck a role to remove it. To withdraw completely, remove your last role in the slot list.'}
-            </p>
-          </div>
-          <div className="signup-modal__roles">
-            <label className="signup-checkbox">
-              <input
-                type="checkbox"
-                disabled={submitting}
-                checked={roles.observer}
-                onChange={(e) => setRoles({ ...roles, observer: e.target.checked })}
-              />
-              <span>
-                <Eye size={14} /> I can observe
-              </span>
-            </label>
-            <label className="signup-checkbox">
-              <input
-                type="checkbox"
-                disabled={submitting}
-                checked={roles.producer}
-                onChange={(e) => setRoles({ ...roles, producer: e.target.checked })}
-              />
-              <span>
-                <Clapperboard size={14} /> I can produce
-              </span>
-            </label>
-            <label className="signup-checkbox">
-              <input
-                type="checkbox"
-                disabled={submitting}
-                checked={roles.caster}
-                onChange={(e) => setRoles({ ...roles, caster: e.target.checked })}
-              />
-              <span>
-                <Mic size={14} /> I can cast
-              </span>
-            </label>
-            {roles.caster && (
-              <div className="signup-caster-style">
-                <label htmlFor="signup-caster-style">Casting style</label>
-                <select
-                  id="signup-caster-style"
-                  disabled={submitting}
-                  value={roles.casterStyle || ''}
-                  onChange={(e) => setRoles({ ...roles, casterStyle: e.target.value || undefined })}
-                >
-                  <option value="">Not specified</option>
-                  <option value="play-by-play">Play-by-Play</option>
-                  <option value="color">Color</option>
-                  <option value="both">Both</option>
-                </select>
-              </div>
-            )}
-          </div>
-        </div>
-        {saveError && (
-          <p className="signup-modal__error" role="alert">
-            {saveError}
-          </p>
-        )}
-        <div className="signup-modal__footer">
-          <button className="signup-modal__cancel" onClick={onClose} disabled={submitting}>
+  return (
+    <AdminModal
+      open
+      className="pw-signup"
+      onClose={() => {
+        if (!submittingRef.current) onClose()
+      }}
+      icon={<Calendar size={21} aria-hidden />}
+      title={
+        <>
+          <span>{editing ? 'Edit availability' : 'Staff signup'}</span>
+          <time dateTime={matchGroup.dateTime}>{localSlot(matchGroup.dateTime)}</time>
+        </>
+      }
+      footer={
+        <>
+          {saveError && <p role="alert">{saveError}</p>}
+          <button className="kit-btn" onClick={onClose} disabled={submitting}>
             Cancel
           </button>
-          <button className="signup-modal__submit" onClick={handleSubmit} disabled={submitting}>
+          <button className="pw-save" onClick={handleSubmit} disabled={submitting || !hasRole}>
             {submitting ? 'Saving…' : editing ? 'Save changes' : 'Sign Up'}
           </button>
+        </>
+      }
+    >
+      <fieldset>
+        <legend>Which roles can you cover?</legend>
+        <div className="pw-signup__roles">
+          {signupRoles.map(({ key, label, Icon }) => (
+            <label className="pw-signup__role" key={key}>
+              <Icon size={22} aria-hidden />
+              <input
+                type="checkbox"
+                disabled={submitting}
+                checked={roles[key]}
+                onChange={(e) => setRoles({ ...roles, [key]: e.target.checked })}
+              />
+              <span aria-hidden>
+                <Check size={14} strokeWidth={3} />
+              </span>
+              {label}
+            </label>
+          ))}
         </div>
+        {roles.caster && (
+          <div className="pw-signup__style">
+            <label htmlFor="signup-caster-style">Casting style</label>
+            <select
+              disabled={submitting}
+              id="signup-caster-style"
+              value={roles.casterStyle || ''}
+              onChange={(e) => setRoles({ ...roles, casterStyle: e.target.value || undefined })}
+            >
+              <option value="">Not specified</option>
+              <option value="play-by-play">Play-by-play</option>
+              <option value="color">Color</option>
+              <option value="both">Both</option>
+            </select>
+          </div>
+        )}
+      </fieldset>
+      <p className="pw-signup__hint">
+        {editing && !hasRole
+          ? 'Keep at least one role here. To withdraw, remove your roles from the time slot list.'
+          : 'Pick any roles for this slot. A lead confirms your match and role.'}
+      </p>
+      <div className="pw-signup__matches">
+        {matches.length === 1 ? (
+          <div>
+            <Swords size={17} aria-hidden /> {matches[0].title}
+          </div>
+        ) : (
+          <>
+            <button
+              type="button"
+              aria-expanded={showMatches}
+              aria-controls="signup-matches"
+              onClick={() => setShowMatches(!showMatches)}
+            >
+              <Swords size={17} aria-hidden />
+              {matches.length} matches in this slot
+              <ChevronDown size={16} aria-hidden />
+            </button>
+            <ul id="signup-matches" hidden={!showMatches}>
+              {matches.map((match) => (
+                <li key={match.id}>{match.title}</li>
+              ))}
+            </ul>
+          </>
+        )}
       </div>
-    </div>,
-    document.body,
+    </AdminModal>
   )
 }
 

@@ -1,4 +1,5 @@
 // Production workflow, including the menu outside the current tab panel.
+.pw-signup.kit-modal,
 .production-dashboard[data-section='production'] {
   --pw-pane: #121720;
   --pw-line: #29313f;
@@ -8,6 +9,9 @@
   --pw-amber: #f4c46f;
   --pw-red: #ff929b;
   --pw-green: #67dcba;
+}
+
+.production-dashboard[data-section='production'] {
   container: production / inline-size;
   .production-dashboard__nav {
     display: flex;
@@ -960,4 +964,300 @@ button.pw-save {
 
 .production-dashboard .pw-slots tr.is-focused {
   background: #102f39;
+}
+
+// The signup dialog is portalled outside the dashboard.
+.kit-modal.pw-signup {
+  --pad: clamp(16px, 4vw, 24px);
+  max-width: 496px;
+  max-height: calc(100dvh - 32px);
+  background: var(--pw-pane);
+  border: 1px solid #323e50;
+  border-radius: 16px;
+  color: var(--pw-text);
+  overflow-wrap: anywhere;
+  .kit-modal__header {
+    padding: 20px var(--pad);
+    gap: 13px;
+    border-bottom: 1px solid var(--pw-line);
+  }
+  .kit-modal__icon {
+    background: #183039;
+    color: var(--pw-cyan);
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    svg {
+      width: 22px;
+      height: 22px;
+    }
+    border-radius: 12px;
+  }
+  .kit-modal__title {
+    font-size: clamp(16px, 4vw, 20px);
+    font-weight: 650;
+    letter-spacing: -0.025em;
+    color: var(--pw-text);
+    line-height: 1.3;
+    span {
+      display: block;
+      margin-bottom: 4px;
+      color: var(--pw-cyan);
+      font-size: 11px;
+      font-weight: 650;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+    }
+  }
+  button.kit-modal__close {
+    color: var(--pw-muted);
+    // The admin close-button rule otherwise forces a small red circle.
+    width: 44px !important;
+    height: 44px !important;
+    margin-right: -12px;
+    border: 0;
+    box-shadow: none;
+    background: none;
+    &:hover:not(:disabled) {
+      background: #202a39 !important;
+      box-shadow: none !important;
+    }
+    &:focus-visible {
+      outline: 2px solid var(--pw-cyan);
+    }
+  }
+  .kit-modal__body {
+    padding: 20px var(--pad);
+    font-size: 14px;
+    color: var(--pw-text);
+    overscroll-behavior: contain;
+  }
+  fieldset {
+    border: 0;
+    margin: 0;
+    padding: 0;
+    min-width: 0;
+  }
+  legend {
+    font-size: 15px;
+    font-weight: 600;
+    padding: 0;
+    margin-bottom: 12px;
+  }
+  .pw-signup__roles {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 9px;
+  }
+  label.pw-signup__role {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding: clamp(10px, 3vw, 15px);
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.35;
+    font-weight: 550;
+    color: var(--pw-text);
+    background: #1a212d;
+    border: 1px solid #343e4f;
+    border-radius: 10px;
+    cursor: pointer;
+    > svg {
+      width: 23px;
+      height: 23px;
+      color: var(--pw-cyan);
+    }
+    &:nth-child(2) > svg {
+      color: #bbabff;
+    }
+    &:nth-child(3) > svg {
+      color: var(--pw-amber);
+    }
+    input,
+    span {
+      position: absolute;
+      right: 11px;
+      top: 12px;
+      width: 18px;
+      height: 18px;
+      margin: 0;
+    }
+    input {
+      opacity: 0;
+      cursor: pointer;
+    }
+    span {
+      display: grid;
+      place-items: center;
+      border-radius: 5px;
+      background: #10151e;
+      border: 1px solid #657288;
+      color: transparent;
+      pointer-events: none;
+    }
+    &:hover {
+      border-color: #63718a;
+    }
+    &:has(:checked) {
+      background: #15303a;
+      border-color: var(--pw-cyan);
+      span {
+        color: #07242b;
+        border-color: transparent;
+        background: var(--pw-cyan);
+      }
+    }
+    &:has(:focus-visible) {
+      outline: 2px solid var(--pw-cyan);
+      outline-offset: 3px;
+    }
+  }
+  .pw-signup__style {
+    margin-top: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    select {
+      appearance: auto;
+      background: #10151e;
+      border: 1px solid #364358;
+      color: var(--pw-text);
+      padding: 8px 12px;
+      border-radius: 8px;
+      color-scheme: dark;
+      font-size: 14px;
+      width: 55%;
+      cursor: pointer;
+    }
+  }
+  .pw-signup__hint {
+    text-wrap: balance;
+    margin: 12px 0 18px;
+    color: var(--pw-muted);
+    line-height: 1.5;
+    font-size: 13px;
+  }
+  .pw-signup__matches {
+    background: #0e131b;
+    border-radius: 9px;
+    > div,
+    button {
+      width: 100%;
+      display: flex;
+      gap: 9px;
+      align-items: center;
+      padding: 12px 14px;
+      background: none;
+      border: 0;
+      color: var(--pw-text);
+      min-height: 44px;
+      font-size: 14px;
+      font-weight: 500;
+      svg {
+        color: var(--pw-muted);
+        flex-shrink: 0;
+      }
+    }
+    button {
+      cursor: pointer;
+      &:hover {
+        color: var(--pw-cyan);
+      }
+      svg:last-child {
+        margin-left: auto;
+      }
+      &[aria-expanded='true'] svg:last-child {
+        transform: rotate(180deg);
+      }
+    }
+    ul {
+      list-style: none;
+      margin: 0;
+      padding: 0 14px 6px;
+      font-size: 13px;
+      color: var(--pw-muted);
+    }
+    li {
+      padding: 6px 0;
+      margin: 0;
+      border-top: 1px solid var(--pw-line);
+    }
+  }
+  [role='alert'] {
+    color: var(--pw-red);
+    margin: 0;
+    flex-basis: 100%;
+    font-size: 14px;
+  }
+  .kit-modal__footer {
+    padding: 16px var(--pad);
+    flex-wrap: wrap;
+    border-color: var(--pw-line);
+    gap: 10px;
+    button {
+      min-height: 40px;
+      min-width: 96px;
+      justify-content: center;
+      font-size: 14px;
+      border-radius: 8px;
+    }
+    .kit-btn {
+      color: var(--pw-text);
+      border-color: #343e4f;
+    }
+    .pw-save:hover:enabled {
+      background: #86ebf4;
+    }
+    .pw-save:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+  }
+  @media (max-width: 480px) {
+    .kit-modal__header {
+      gap: 9px;
+    }
+    .kit-modal__footer button {
+      min-height: 44px;
+      flex: 1;
+    }
+    label.pw-signup__role > span,
+    label.pw-signup__role input {
+      right: 7px;
+      top: 7px;
+    }
+    .pw-signup__style select {
+      font-size: 16px;
+      min-height: 44px;
+    }
+  }
+  @media (max-width: 360px) {
+    .kit-modal__body {
+      padding-block: 12px;
+    }
+    .kit-modal__header {
+      padding-block: 12px;
+    }
+    .kit-modal__icon {
+      display: none;
+    }
+    .pw-signup__roles {
+      grid-template-columns: 1fr;
+    }
+    label.pw-signup__role {
+      flex-direction: row;
+      min-height: 44px;
+      input,
+      span {
+        top: 12px;
+        right: 12px;
+      }
+    }
+  }
 }
