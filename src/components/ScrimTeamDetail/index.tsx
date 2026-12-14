@@ -181,7 +181,7 @@ export default function ScrimTeamDetailView() {
         </div>
       </div>
 
-      <AdminTabs mode="url" id="scrim-team" tabs={TABS} defaultTab="overview" accent="info" label="Team sections" />
+      <AdminTabs mode="url" id="scrim-team" keepParams={['teamId', 'range']} tabs={TABS} defaultTab="overview" accent="info" label="Team sections" />
 
       {/* Tab Content */}
       {tab === 'overview' && <OverviewTab data={data} />}

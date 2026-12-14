@@ -293,7 +293,7 @@ function MapView({ mapId }: { mapId: string }) {
         </p>
       </div>
 
-      <AdminTabs mode="url" id="scrim-map" tabs={TABS} defaultTab="overview" accent="info" label="Map sections" />
+      <AdminTabs mode="url" id="scrim-map" keepParams={['mapId']} tabs={TABS} defaultTab="overview" accent="info" label="Map sections" />
 
       {/* Tab: Killfeed */}
       {activeTab === 'killfeed' && mapId && <KillfeedTab mapId={mapId} />}
