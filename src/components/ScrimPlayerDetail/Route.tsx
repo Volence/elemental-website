@@ -32,7 +32,10 @@ const ScrimPlayerDetailRoute = async ({
       viewActions={[]}
       visibleEntities={initPageResult.visibleEntities}
     >
-      <ScrimPlayerDetailView />
+      <ScrimPlayerDetailView
+        canBrowseScrims={hasScrimAccess(access)}
+        teamIds={access?.canManagePeople ? null : [...(access?.teamIds ?? [])]}
+      />
     </DefaultTemplate>
   )
 }

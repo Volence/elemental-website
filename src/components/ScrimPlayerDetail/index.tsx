@@ -178,6 +178,8 @@ function formatPct(n: number): string {
 type ScrimPlayerDetailViewProps = {
   apiBase?: string
   readOnly?: boolean
+  canBrowseScrims?: boolean
+  teamIds?: number[] | null
 }
 
 /**
@@ -185,7 +187,20 @@ type ScrimPlayerDetailViewProps = {
  * Accessible at /admin/scrim-player?player=Name.
  * Pass apiBase + readOnly to embed on public pages.
  */
-export default function ScrimPlayerDetailView({ apiBase, readOnly = false }: ScrimPlayerDetailViewProps = {}) {
+export default function ScrimPlayerDetailView(props: ScrimPlayerDetailViewProps) {
+  const [personId] = useUrlParamState('personId', '')
+  const [player] = useUrlParamState('player', '')
+  const target = props.apiBase || (personId
+    ? `/api/player-stats?personId=${encodeURIComponent(personId)}`
+    : player ? `/api/player-stats?player=${encodeURIComponent(player)}` : '')
+  return <PlayerStats key={target} {...props} target={target} />
+}
+
+function PlayerStats({
+  target, readOnly = false, canBrowseScrims = true, teamIds = null,
+}: ScrimPlayerDetailViewProps & { target: string }) {
+  const showScrimLinks = !readOnly && canBrowseScrims
+  const [attempt, setAttempt] = useState(0)
   const [data, setData] = useState<PlayerData | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -211,27 +226,22 @@ export default function ScrimPlayerDetailView({ apiBase, readOnly = false }: Scr
   const setRange = readOnly ? setLocalRange : (r: RangeValue) => setRangeParam(r)
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search)
-    const personId = params.get('personId')
-    const playerName = params.get('player')
-
-    if (!apiBase && !personId && !playerName) {
+    if (!target) {
       setError('No player specified')
       setLoading(false)
       return
     }
 
-    const url = apiBase
-      ? `${apiBase}?range=${range}`
-      : (personId
-          ? `/api/player-stats?personId=${personId}&range=${range}`
-          : `/api/player-stats?player=${encodeURIComponent(playerName!)}&range=${range}`)
-
+    const url = target + (target.includes('?') ? '&' : '?') + 'range=' + encodeURIComponent(range)
     const controller = new AbortController()
     setLoading(true)
     setError(null)
     fetch(url, { signal: controller.signal })
-      .then((r) => r.json())
+      .then(async (r) => {
+        const body = await r.json()
+        if (!r.ok && !body.error) throw new Error('Unable to load player')
+        return body
+      })
       .then((d) => {
         if (controller.signal.aborted) return
         if (d.error) setError(d.error)
@@ -247,12 +257,12 @@ export default function ScrimPlayerDetailView({ apiBase, readOnly = false }: Scr
       .catch(() => { if (!controller.signal.aborted) setError('Failed to fetch player stats') })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [range, apiBase])
+  }, [range, target, attempt])
 
   if (loading) {
     return (
       <>
-      {!readOnly && <ScrimAnalyticsTabs activeTab="players" />}
+      {showScrimLinks && <ScrimAnalyticsTabs activeTab="players" />}
       <div className="scrim-players__loading">
         <div className="scrim-players__loading-icon">
           <Loader2 size={32} />
@@ -265,11 +275,12 @@ export default function ScrimPlayerDetailView({ apiBase, readOnly = false }: Scr
   if (error || !data) {
     return (
       <>
-      {!readOnly && <ScrimAnalyticsTabs activeTab="players" />}
-      {range !== 'all' && <RangeFilter value={range} onChange={setRange} />}
-      <div className="scrim-players__error">
+      {showScrimLinks && <ScrimAnalyticsTabs activeTab="players" />}
+      <RangeFilter value={range} onChange={setRange} />
+      <div className="scrim-players__error" role="alert">
         <p><AlertCircle size={16} style={{ verticalAlign: 'middle', marginRight: '6px' }} />{error || 'Unknown error'}</p>
-        {!readOnly && (
+        {target && <button type="button" className="scrim-detail__back-link" onClick={() => setAttempt(n => n + 1)}>Retry</button>}
+        {showScrimLinks && (
           <Link href="/admin/scrim-players" className="scrim-detail__back-link">
             <ArrowLeft size={12} /> Back to players
           </Link>
@@ -303,7 +314,7 @@ export default function ScrimPlayerDetailView({ apiBase, readOnly = false }: Scr
 
   return (
     <>
-    {!readOnly && <ScrimAnalyticsTabs activeTab="players" />}
+    {showScrimLinks && <ScrimAnalyticsTabs activeTab="players" />}
     <div className="scrim-detail scrim-detail__bg">
       {/* Ambient floating glow orbs */}
       <div className="scrim-detail__orb" style={{ top: '10%', right: '5%', width: '400px', height: '400px', background: `radial-gradient(circle, ${CYAN}06 0%, transparent 70%)` }} />
@@ -314,7 +325,7 @@ export default function ScrimPlayerDetailView({ apiBase, readOnly = false }: Scr
       <div className="scrim-detail__content">
       {/* Header */}
       <div className="scrim-detail__header">
-        {!readOnly && (
+        {showScrimLinks && (
           <>
             <ScrimBreadcrumbs items={[
               { label: 'Scrim Analytics', href: '/admin/scrim-dashboard' },
@@ -332,7 +343,7 @@ export default function ScrimPlayerDetailView({ apiBase, readOnly = false }: Scr
               {data.player.name}
             </h1>
             <p className="scrim-detail__player-meta">
-              {!readOnly && data.player.payloadTeamId ? (
+              {showScrimLinks && data.player.payloadTeamId && (!teamIds || teamIds.includes(data.player.payloadTeamId)) ? (
                 <a
                   href={`/admin/scrim-team?teamId=${data.player.payloadTeamId}`}
                   className="scrim-detail__team-link"
@@ -414,7 +425,9 @@ export default function ScrimPlayerDetailView({ apiBase, readOnly = false }: Scr
       <div className="scrim-detail__map-table-card scrim-detail__card--mt">
         <div className="scrim-detail__map-table-header">
           <span className="scrim-detail__card-header-glow">Map History</span>
-          <span className="scrim-detail__map-table-sub">Click to view full details</span>
+          {(showScrimLinks || sortedMaps.some(m => m.pugLobbyId != null)) && (
+            <span className="scrim-detail__map-table-sub">Select a linked map for details</span>
+          )}
         </div>
         <div className="scrim-detail__map-table-scroll">
           <table className="scrim-detail__map-table">
@@ -448,20 +461,20 @@ export default function ScrimPlayerDetailView({ apiBase, readOnly = false }: Scr
               </tr>
             </thead>
             <tbody>
-              {sortedMaps.map((m) => (
+              {sortedMaps.map((m) => {
+                const href = showScrimLinks
+                  ? `/admin/scrim-map?mapId=${m.mapDataId}`
+                  : m.pugLobbyId != null ? `/pugs/lobby/${m.pugLobbyId}/stats` : null
+                return (
                 <tr
                   key={`${m.mapDataId}-${m.hero}`}
-                  onClick={() => {
-                    if (readOnly) {
-                      if (m.pugLobbyId != null) window.location.href = `/pugs/lobby/${m.pugLobbyId}/stats`
-                    } else {
-                      window.location.href = `/admin/scrim-map?mapId=${m.mapDataId}`
-                    }
-                  }}
-                  className="scrim-detail__map-row"
+                  onClick={href ? (event) => {
+                    if (!(event.target as Element).closest('a')) window.location.href = href
+                  } : undefined}
+                  className={href ? 'scrim-detail__map-row' : undefined}
                 >
                   <td className="scrim-detail__map-td scrim-detail__map-td--map">
-                    {m.mapName}
+                    {href ? <Link href={href}>{m.mapName}</Link> : m.mapName}
                     <span className="scrim-detail__map-td--type">{m.mapType}</span>
                   </td>
                   <td className="scrim-detail__map-td scrim-detail__map-td--secondary">{m.hero}</td>
@@ -478,7 +491,8 @@ export default function ScrimPlayerDetailView({ apiBase, readOnly = false }: Scr
                   <td className="scrim-detail__map-td scrim-detail__map-td--stat">{m.kPerUlt}</td>
                   <td className="scrim-detail__map-td scrim-detail__map-td--stat">{m.drought}s</td>
                 </tr>
-              ))}
+                )
+              })}
             </tbody>
           </table>
         </div>

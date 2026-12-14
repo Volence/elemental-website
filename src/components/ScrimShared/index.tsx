@@ -68,16 +68,19 @@ export function LoadingCard({ message = 'Loading…' }: { message?: string }) {
 
 export function ErrorCard({
   message,
+  onRetry,
   backHref,
   backLabel,
 }: {
   message: string
+  onRetry?: () => void
   backHref?: string
   backLabel?: string
 }) {
   return (
     <div className="scrim-loading" role="alert">
       <div style={{ color: SCRIM_COLORS.redSoft, marginBottom: 12 }}>{message}</div>
+      {onRetry && <button className="kit-btn" type="button" onClick={onRetry}>Retry</button>}
       {backHref && <BackLink href={backHref} label={backLabel ?? 'Back'} />}
     </div>
   )

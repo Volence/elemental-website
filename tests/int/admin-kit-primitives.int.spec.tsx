@@ -75,6 +75,12 @@ describe('AdminTabs', () => {
   // URL writes are flushed in a microtask so same-tick writes merge.
   const flush = () => act(() => Promise.resolve())
 
+  it.each(['hidden', 'retired'])('selects the visible default for ?tab=%s', (tab) => {
+    search = 'tab=' + tab
+    render(<AdminTabs mode="url" tabs={TABS} defaultTab="lobbies" />)
+    expect(screen.getByRole('tab', { selected: true, name: 'Lobbies' }).tabIndex).toBe(0)
+  })
+
   it('url mode reads ?tab= and writes it back with router.replace', async () => {
     search = 'tab=seasons'
     render(<AdminTabs mode="url" tabs={TABS} defaultTab="lobbies" />)

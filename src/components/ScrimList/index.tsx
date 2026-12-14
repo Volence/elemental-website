@@ -11,6 +11,7 @@ import { Search, Trash2, ChevronRight, Edit3, Users, X, BarChart3 } from 'lucide
 import ScrimAnalyticsTabs from '@/components/ScrimAnalyticsTabs'
 import { ScrimBreadcrumbs } from '@/components/ScrimShared'
 import { canUploadScrims } from '@/components/ScrimAnalyticsTabs/access'
+import { canOpenTeam, mapResult, mapScore, scrimHref } from '@/components/ScrimShared/perspective'
 import { useAccess } from '@/access/useAccess'
 
 interface ScrimMap {
@@ -98,7 +99,7 @@ function TeamScrims({ team, renderCard }: {
  * Accessible at /admin/scrims.
  */
 export default function ScrimListView() {
-  const { access: scrimListAccess } = useAccess()
+  const { access: scrimListAccess, loading: accessLoading, refresh } = useAccess()
   const canUpload = canUploadScrims(scrimListAccess)
   // Browse mode: collapsed team rows + lazily-loaded scrims per team.
   const [expandedTeams, setExpandedTeams] = useState<Set<string>>(new Set())
@@ -232,24 +233,15 @@ export default function ScrimListView() {
   const renderScrimCard = (scrim: Scrim, viewingAsTeam2: boolean) => {
     const isExpanded = expandedId === scrim.id
 
-    const flipResult = (r: 'win' | 'loss' | 'draw' | null) => {
-      if (!viewingAsTeam2 || !r) return r
-      if (r === 'win') return 'loss' as const
-      if (r === 'loss') return 'win' as const
-      return r
-    }
-    const flipScore = (score: string | null) => {
-      if (!viewingAsTeam2 || !score) return score
-      const parts = score.split('-').map((s) => s.trim())
-      return parts.length === 2 ? `${parts[1]}-${parts[0]}` : score
-    }
+    const teamId = viewingAsTeam2 ? scrim.payloadTeamId2 : scrim.payloadTeamId
+    const teamName = viewingAsTeam2 ? scrim.teamName2 : scrim.teamName
     const effectiveOpponent = viewingAsTeam2
       ? (scrim.teamName ?? scrim.maps[0]?.opponent ?? 'Unknown')
       : (scrim.teamName2 ?? scrim.opponentName ?? scrim.maps[0]?.opponent ?? 'Unknown')
 
     const record = scrim.maps.reduce(
       (acc, m) => {
-        const result = flipResult(m.result)
+        const result = mapResult(m.result, viewingAsTeam2)
         if (result === 'win') acc.wins++
         else if (result === 'loss') acc.losses++
         else if (result === 'draw') acc.draws++
@@ -278,7 +270,7 @@ export default function ScrimListView() {
               <div className="scrim-card__title">
                 <button type="button" className="scrim-card__toggle" aria-expanded={isExpanded}>{scrim.name}</button>{' '}
                 <a
-                  href={`/admin/scrim?scrimId=${scrim.id}`}
+                  href={scrimHref(scrim.id, teamId)}
                   onClick={(e) => e.stopPropagation()}
                   style={{ fontSize: 12, fontWeight: 500, color: '#67e8f9', textDecoration: 'none', marginLeft: 6 }}
                 >
@@ -291,10 +283,10 @@ export default function ScrimListView() {
                 <span className="scrim-card__maps-count">
                   {scrim.mapCount} map{scrim.mapCount !== 1 ? 's' : ''}
                 </span>
-                {scrim.teamName && (
+                {teamName && (
                   <>
                     <span className="scrim-dot" />
-                    <span className="scrim-card__team-badge">{scrim.teamName}</span>
+                    <span className="scrim-card__team-badge">{teamName}</span>
                   </>
                 )}
               </div>
@@ -400,8 +392,8 @@ export default function ScrimListView() {
             ) : (
               <div className="scrim-expanded__maps">
                 {scrim.maps.map((map) => {
-                  const effectiveResult = flipResult(map.result)
-                  const effectiveScore = flipScore(map.score)
+                  const effectiveResult = mapResult(map.result, viewingAsTeam2)
+                  const effectiveScore = mapScore(map.score, viewingAsTeam2)
                   const effectiveMapOpponent = viewingAsTeam2
                     ? (scrim.teamName ?? map.opponent)
                     : map.opponent
@@ -455,11 +447,14 @@ export default function ScrimListView() {
   const renderSearchGroups = () => {
     const teamGroups = new Map<string, ScrimEntry[]>()
     for (const s of scrims) {
-      const key = s.teamName ?? 'Other'
-      const group = teamGroups.get(key) ?? []
-      group.push({ scrim: s, viewingAsTeam2: false })
-      teamGroups.set(key, group)
-      if (s.teamName2 && s.teamName2 !== s.teamName) {
+      const primary = s.payloadTeamId == null || canOpenTeam(scrimListAccess, s.payloadTeamId)
+      if (primary) {
+        const key = s.teamName ?? 'Other'
+        const group = teamGroups.get(key) ?? []
+        group.push({ scrim: s, viewingAsTeam2: false })
+        teamGroups.set(key, group)
+      }
+      if (s.teamName2 && (!primary || s.teamName2 !== s.teamName) && canOpenTeam(scrimListAccess, s.payloadTeamId2)) {
         const key2 = s.teamName2
         const group2 = teamGroups.get(key2) ?? []
         group2.push({ scrim: s, viewingAsTeam2: true })
@@ -587,12 +582,14 @@ export default function ScrimListView() {
           )}
         </div>
 
-        {loading ? (
+        {loading || (isSearching && !scrimListAccess && accessLoading) ? (
           <div className="scrim-loading">
             Loading scrims…
           </div>
         ) : error ? (
           <div role="alert">{error} <button className="kit-btn" onClick={retry}>Retry</button></div>
+        ) : isSearching && !scrimListAccess ? (
+          <div role="alert">Could not load your permissions. <button className="kit-btn" onClick={refresh}>Retry</button></div>
         ) : isEmpty ? (
           <div className="scrim-empty">
             <div className="scrim-empty__icon"><BarChart3 size={40} /></div>

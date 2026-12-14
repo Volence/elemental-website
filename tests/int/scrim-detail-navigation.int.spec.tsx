@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import ScrimPlayerDetail from '@/components/ScrimPlayerDetail'
 import ScrimMapDetail from '@/components/ScrimMapDetail'
 import ScrimTeamDetail from '@/components/ScrimTeamDetail'
 
@@ -140,3 +141,73 @@ it('keeps the team and nondefault date range while navigating team stats', async
   }
   expect(fetchStats).toHaveBeenCalledTimes(1)
 })
+
+it('reloads when navigating to another player on the same page', async () => {
+  window.history.replaceState({}, '', '/admin/scrim-player-detail?personId=7')
+  vi.stubGlobal('fetch', async (url: string) =>
+    Response.json(
+      {
+        error:
+          'No stats for player ' +
+          new URL(url, window.location.origin).searchParams.get('personId'),
+      },
+      { status: 404 },
+    ),
+  )
+  const view = render(<ScrimPlayerDetail />)
+  await screen.findByText('No stats for player 7')
+  window.history.replaceState({}, '', '/admin/scrim-player-detail?personId=9')
+  view.rerender(<ScrimPlayerDetail />)
+  await screen.findByText('No stats for player 9')
+})
+
+it('keeps a self-only viewer on My Stats with a working range filter and retry', async () => {
+  window.history.replaceState({}, '', '/admin/scrim-player-detail?personId=7&range=all')
+  const request = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce(Response.json({ error: 'No stats yet' }, { status: 404 }))
+  vi.stubGlobal('fetch', request)
+  render(<ScrimPlayerDetail canBrowseScrims={false} />)
+  await screen.findByText('Failed to fetch player stats')
+  expect(screen.queryByRole('link')).toBeNull()
+  expect(screen.getByRole('combobox', { name: 'Analytics date range' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await screen.findByText('No stats yet')
+  expect(screen.queryByRole('link')).toBeNull()
+})
+
+it.each([
+  { canBrowseScrims: false, teamIds: [], teamLink: false },
+  { canBrowseScrims: true, teamIds: [5], teamLink: false },
+  { canBrowseScrims: true, teamIds: [6], teamLink: true },
+  { canBrowseScrims: true, teamIds: null, teamLink: true },
+])(
+  'only links accessible teams and maps for $teamIds, browse=$canBrowseScrims',
+  async ({ canBrowseScrims, teamIds, teamLink }) => {
+    window.history.replaceState({}, '', '/admin/scrim-player-detail?personId=7')
+    vi.stubGlobal('fetch', async () =>
+      Response.json({
+        player: { name: 'Ari', team: 'Water', payloadTeamId: 6, mapsPlayed: 1 },
+        career: { eliminations: 3, deaths: 1, damage: 950, healing: 700 },
+        heroPool: [],
+        maps: [
+          {
+            mapDataId: 11,
+            mapName: 'Dorado',
+            hero: 'Ana',
+            scrimDate: '2026-12-09',
+            damage: 950,
+            healing: 700,
+          },
+        ],
+      }),
+    )
+    render(<ScrimPlayerDetail canBrowseScrims={canBrowseScrims} teamIds={teamIds} />)
+    await screen.findByRole('heading', { name: 'Ari' })
+    expect(!!screen.queryByRole('link', { name: 'Water' })).toBe(teamLink)
+    expect(!!screen.queryByRole('link', { name: 'Dorado' })).toBe(canBrowseScrims)
+    if (!canBrowseScrims) expect(screen.queryByRole('link')).toBeNull()
+    expect(!!screen.queryByText(/linked map for details/)).toBe(canBrowseScrims)
+  },
+)

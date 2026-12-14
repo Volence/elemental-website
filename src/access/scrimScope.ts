@@ -62,7 +62,9 @@ export async function getUserScope(): Promise<UserScope | null> {
  * full access sees all of them, flagged coaches see the ones they uploaded,
  * everyone else sees none (returns null).
  */
-export function externalScrimWhere(scope: UserScope): Record<string, unknown> | null {
+export function externalScrimWhere(
+  scope: Pick<UserScope, 'isFullAccess' | 'canUploadExternalScrims' | 'ownerKey'>,
+): Record<string, unknown> | null {
   if (scope.isFullAccess) return { externalTeamName: { not: null } }
   if (!scope.canUploadExternalScrims || !scope.ownerKey) return null
   return { externalTeamName: { not: null }, creatorEmail: scope.ownerKey }

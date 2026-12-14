@@ -1,3 +1,5 @@
+import { externalScrimWhere, hasScrimAccess } from '@/access/scrimScope'
+import { scrimOwnerKey } from '@/lib/scrim-analytics/ownerKey'
 import { withOrgPrefix } from '@/utilities/teamName'
 import { NextResponse, type NextRequest } from 'next/server'
 import type { Where } from 'payload'
@@ -126,12 +128,21 @@ export async function GET(request: NextRequest) {
   ])
 
   let recentScrims: ScrimLite[] | null = null
-  if (access.teamIds.size > 0 || access.canUploadExternalScrims) {
+  if (hasScrimAccess(access)) {
+    const external = externalScrimWhere({
+      isFullAccess: access.canManagePeople,
+      canUploadExternalScrims: access.canUploadExternalScrims,
+      ownerKey: scrimOwnerKey(user),
+    })
+    const filters = [
+      ...(teamIds.length ? [{ payloadTeamId: { in: teamIds } }, { payloadTeamId2: { in: teamIds } }] : []),
+      ...(external ? [external] : []),
+    ]
     const scrims =
-      limited && teamIds.length === 0
+      limited && !filters.length
         ? []
         : await prisma.scrim.findMany({
-            where: limited ? { OR: [{ payloadTeamId: { in: teamIds } }, { payloadTeamId2: { in: teamIds } }] } : {},
+            where: limited ? { OR: filters } : {},
             orderBy: { date: 'desc' },
             take: 5,
             select: {
@@ -146,7 +157,7 @@ export async function GET(request: NextRequest) {
       name: s.name,
       date: s.date.toISOString(),
       mapCount: s.maps.length,
-      firstMapDataId: s.maps[0]?.mapData[0]?.id ?? null,
+      firstMapDataId: s.maps.find((map) => map.mapData.length)?.mapData[0]?.id ?? null,
     }))
   }
 

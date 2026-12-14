@@ -83,3 +83,24 @@ describe('access wrappers', () => {
     expect(flaky.find).toHaveBeenCalledTimes(2)
   })
 })
+
+it('checks current team membership on the next request even when another worker handled the update', async () => {
+  invalidateTeamsCache()
+  const find = vi.fn().mockResolvedValueOnce({ docs: teams }).mockResolvedValueOnce({ docs: [] })
+  const check = () => teamManager()({ req: { ...req({ id: 10 }), payload: { find } }, id: 1 } as never)
+  expect(await check()).toBe(true)
+  expect(await check()).toBe(false)
+})
+
+it('ignores a stale team lookup that finishes after invalidation', async () => {
+  invalidateTeamsCache()
+  let finish!: (result: { docs: typeof teams }) => void
+  const slow = new Promise(resolve => { finish = resolve })
+  const mock = { find: vi.fn().mockReturnValueOnce(slow).mockResolvedValueOnce({ docs: [] }) }
+  const old = getTeamsForAccess(mock as never)
+  invalidateTeamsCache()
+  await getTeamsForAccess(mock as never)
+  finish({ docs: teams })
+  await old
+  expect(peekTeams()).toEqual([])
+})

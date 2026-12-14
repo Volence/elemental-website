@@ -1,59 +1,48 @@
 import type { Payload } from 'payload'
 import type { AccessTeamInput } from './resolve'
 
-const TTL_MS = 30_000
-let cache: { at: number; teams: AccessTeamInput[] } | null = null
-let inflight: Promise<AccessTeamInput[]> | null = null
-/**
- * The last teams list we ever fetched, kept across TTL expiry and invalidation. It exists for
- * the synchronous callers (`hideUnless`, field conditions) that cannot await a fetch: a slightly
- * stale membership list is far better than pretending nobody manages a team, which is what an
- * empty list means to the resolver.
- */
-let lastKnown: AccessTeamInput[] | null = null
+// Collection access is memoized on the request by resolveAccessForReq. A team
+// update may run in a different worker, so never authorize the next request
+// from a completed lookup. Only coalesce concurrent reads of the same source.
+let inflight: { payload: Payload; result: Promise<AccessTeamInput[]> } | null = null
+let lastKnown: AccessTeamInput[] = []
 
-/** Teams shaped for the resolver: id, region, and the three staff arrays as bare person ids. */
-export async function getTeamsForAccess(payload: Payload): Promise<AccessTeamInput[]> {
-  if (cache && Date.now() - cache.at < TTL_MS) return cache.teams
-  if (inflight) return inflight
-  inflight = (async () => {
-    try {
-      const res = await payload.find({
-        collection: 'teams',
-        limit: 0,
-        depth: 0,
-        overrideAccess: true,
-        select: { name: true, region: true, manager: true, coaches: true, captain: true },
-      })
-      const teams: AccessTeamInput[] = (res.docs as any[]).map((t) => ({
-        id: Number(t.id),
-        name: t.name,
-        region: t.region ?? null,
-        manager: t.manager ?? [],
-        coaches: t.coaches ?? [],
-        captain: t.captain ?? [],
-      }))
-      cache = { at: Date.now(), teams }
-      lastKnown = teams
-      return teams
-    } finally {
-      // Always clear, success or failure, so a rejected fetch doesn't wedge every
-      // later call behind a dead promise forever.
-      inflight = null
-    }
-  })()
-  return inflight
+async function fetchTeams(payload: Payload): Promise<AccessTeamInput[]> {
+  const res = await payload.find({
+    collection: 'teams',
+    limit: 0,
+    depth: 0,
+    overrideAccess: true,
+    select: { name: true, region: true, manager: true, coaches: true, captain: true },
+  })
+  return res.docs.map((team) => ({
+    id: Number(team.id),
+    name: team.name,
+    region: team.region ?? null,
+    manager: team.manager ?? [],
+    coaches: team.coaches ?? [],
+    captain: team.captain ?? [],
+  }))
 }
 
-/**
- * Synchronous best-effort teams list for callers that cannot await (`hideUnless`). Empty only
- * before the first successful fetch of the process; an invalidation does not clear it.
- */
+export async function getTeamsForAccess(payload: Payload): Promise<AccessTeamInput[]> {
+  if (inflight?.payload === payload) return inflight.result
+  const lookup = { payload, result: fetchTeams(payload) }
+  inflight = lookup
+  try {
+    const teams = await lookup.result
+    if (inflight === lookup) lastKnown = teams
+    return teams
+  } finally {
+    if (inflight === lookup) inflight = null
+  }
+}
+
+/** Synchronous display hints only. Permission checks must await getTeamsForAccess. */
 export function peekTeams(): AccessTeamInput[] {
-  return lastKnown ?? []
+  return lastKnown
 }
 
 export function invalidateTeamsCache(): void {
-  cache = null
   inflight = null
 }

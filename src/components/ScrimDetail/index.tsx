@@ -1,5 +1,7 @@
 'use client'
 
+import { useAccess } from '@/access/useAccess'
+import { canOpenTeam, isSecondSide, mapResult, mapScore } from '@/components/ScrimShared/perspective'
 import { formatScrimDate } from '@/components/ScrimShared/date'
 
 /**
@@ -46,6 +48,7 @@ interface ScrimData {
   externalTeamName: string | null
   opponentName: string | null
   payloadTeamId: number | null
+  payloadTeamId2: number | null
   maps: ScrimMapRow[]
 }
 
@@ -56,6 +59,7 @@ const RESULT_COLOR: Record<string, string> = {
 }
 
 export default function ScrimDetailView() {
+  const { access, loading, refresh } = useAccess()
   const searchParams = useSearchParams()
   const scrimId = searchParams.get('scrimId')
   const result = useStats<{ scrims: ScrimData[] }>(
@@ -73,7 +77,10 @@ export default function ScrimDetailView() {
       </div>
     )
   }
-  if (!scrim) {
+  if (!access && !loading) {
+    return <ErrorCard message="Could not load your permissions." onRetry={refresh} />
+  }
+  if (!scrim || !access) {
     return (
       <div className="scrim-page">
         <ScrimAnalyticsTabs activeTab="scrims" />
@@ -82,10 +89,19 @@ export default function ScrimDetailView() {
     )
   }
 
-  const wins = scrim.maps.filter((m) => m.result === 'win').length
-  const losses = scrim.maps.filter((m) => m.result === 'loss').length
-  const draws = scrim.maps.filter((m) => m.result === 'draw').length
-  const opponent = scrim.maps.find((m) => m.opponent)?.opponent ?? scrim.opponentName
+  const secondSide = isSecondSide(scrim, access, searchParams.get('teamId'))
+  const teamName = secondSide ? scrim.teamName2 : scrim.teamName
+  const teamId = secondSide ? scrim.payloadTeamId2 : scrim.payloadTeamId
+  const maps = scrim.maps.map((m) => ({
+    ...m,
+    result: mapResult(m.result, secondSide),
+    score: mapScore(m.score, secondSide),
+  }))
+  const wins = maps.filter((m) => m.result === 'win').length
+  const losses = maps.filter((m) => m.result === 'loss').length
+  const draws = maps.filter((m) => m.result === 'draw').length
+  const opponent = secondSide ? scrim.teamName
+    : scrim.teamName2 ?? maps.find((m) => m.opponent)?.opponent ?? scrim.opponentName
 
   return (
     <div className="scrim-page">
@@ -103,7 +119,7 @@ export default function ScrimDetailView() {
       </div>
       <div style={{ color: SCRIM_COLORS.textMuted, fontSize: 12, marginBottom: 16 }}>
         {formatScrimDate(scrim.date)}
-        {scrim.teamName ? ` · ${scrim.teamName}` : ''}
+        {teamName ? ` · ${teamName}` : ''}
         {opponent ? ` vs ${opponent}` : ''}
       </div>
 
@@ -114,12 +130,12 @@ export default function ScrimDetailView() {
           value={`${wins}W ${losses}L${draws ? ` ${draws}D` : ''}`}
           color={wins > losses ? SCRIM_COLORS.green : wins < losses ? SCRIM_COLORS.red : undefined}
         />
-        {scrim.teamName && scrim.payloadTeamId != null && (
+        {teamName && canOpenTeam(access, teamId) && (
           <StatCard
             label="Team"
             value={
-              <Link href={`/admin/scrim-team?teamId=${scrim.payloadTeamId}`} style={{ color: SCRIM_COLORS.cyanSoft, textDecoration: 'none', fontSize: 16 }}>
-                {scrim.teamName} →
+              <Link href={`/admin/scrim-team?teamId=${teamId}`} style={{ color: SCRIM_COLORS.cyanSoft, textDecoration: 'none', fontSize: 16 }}>
+                {teamName} →
               </Link>
             }
           />
@@ -130,10 +146,14 @@ export default function ScrimDetailView() {
         <EmptyCard message="No maps in this scrim" />
       ) : (
         <div style={{ display: 'grid', gap: 8 }}>
-          {scrim.maps.map((m, i) => (
+          {maps.map((m, i) => m.mapDataId == null ? (
+            <span key={m.id} style={{ color: SCRIM_COLORS.textMuted, padding: '12px 16px' }}>
+              Map {i + 1} · {m.name} · Stats unavailable
+            </span>
+          ) : (
             <Link
               key={m.id}
-              href={m.mapDataId ? `/admin/scrim-map?mapId=${m.mapDataId}` : '#'}
+              href={`/admin/scrim-map?mapId=${m.mapDataId}`}
               style={{
                 display: 'flex',
                 alignItems: 'center',

@@ -64,9 +64,16 @@ function AreasGrid({ areas }: { areas: NavArea[] }) {
  * The admin landing page: what needs you, what is coming up, where to go.
  * One request (/api/dashboard-summary) instead of eight widgets each fetching.
  */
-const BeforeDashboard = ({ visibleEntities }: { visibleEntities: { collections: string[]; globals: string[] } }) => {
+type DashboardProps = { visibleEntities: { collections: string[]; globals: string[] } }
+
+const BeforeDashboard = (props: DashboardProps) => {
   const { user } = useAuth<Person>()
-  const { access } = useAccess()
+  return user ? <ViewerDashboard key={user.id} {...props} /> : null
+}
+
+function ViewerDashboard({ visibleEntities }: DashboardProps) {
+  const { user } = useAuth<Person>()
+  const { access, loading, refresh } = useAccess()
   const [summary, setSummary] = useState<DashboardSummary | null>(null)
   const [error, setError] = useState<string | null>(null)
   // Viewer-local hour, known only after mount (see greeting()).
@@ -108,7 +115,10 @@ const BeforeDashboard = ({ visibleEntities }: { visibleEntities: { collections: 
   const areas = useMemo(() => buildNavAreas({ access, ...visibleEntities })
     .filter((a) => a.id !== 'me'), [access, visibleEntities])
 
-  if (!user || !access) return null
+  if (!user) return null
+  if (!access) return loading
+    ? <LoadingState rows={6} />
+    : <ErrorState message="Could not load your permissions." onRetry={refresh} />
 
   const upcoming = summary ? mergeUpcoming(summary.upcoming.matches, summary.upcoming.events) : []
 
@@ -239,7 +249,7 @@ const BeforeDashboard = ({ visibleEntities }: { visibleEntities: { collections: 
                   <ul className="dash__list">
                     {summary.recentScrims.map((s) => (
                       <li key={s.id} className="dash__row">
-                        <Link href={s.firstMapDataId ? `/admin/scrim-map?mapId=${s.firstMapDataId}` : '/admin/scrims'} className="dash__row-main">
+                        <Link href={s.firstMapDataId ? `/admin/scrim-map?mapId=${s.firstMapDataId}` : `/admin/scrim?scrimId=${s.id}`} className="dash__row-main">
                           <span className="dash__row-title">{s.name}</span>
                           <span className="dash__row-meta">
                             <span>{s.mapCount} map{s.mapCount === 1 ? '' : 's'}</span>

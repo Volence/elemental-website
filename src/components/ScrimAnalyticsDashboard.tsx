@@ -1,5 +1,6 @@
 'use client'
 
+import { isSecondSide, mapResult, scrimHref } from '@/components/ScrimShared/perspective'
 import { formatScrimDate } from '@/components/ScrimShared/date'
 
 /**
@@ -11,13 +12,14 @@ import { formatScrimDate } from '@/components/ScrimShared/date'
  * latest scrims, and jump-off links into each section.
  */
 
-import React, { useEffect, useState } from 'react'
+import React from 'react'
+import { useStats } from '@/components/ScrimShared/useStats'
 import Link from 'next/link'
 import { useAuth } from '@payloadcms/ui'
 import { BarChart3, Flag, Users, Shield, Swords } from 'lucide-react'
 import type { Person } from '@/payload-types'
 import ScrimAnalyticsTabs from '@/components/ScrimAnalyticsTabs'
-import { LoadingCard, EmptyCard, StatCard, ScrimBreadcrumbs } from '@/components/ScrimShared'
+import { LoadingCard, ErrorCard, EmptyCard, StatCard, ScrimBreadcrumbs } from '@/components/ScrimShared'
 import { canUploadScrims } from '@/components/ScrimAnalyticsTabs/access'
 import { useAccess } from '@/access/useAccess'
 import { SCRIM_COLORS } from '@/components/ScrimShared/tokens'
@@ -35,40 +37,30 @@ interface RecentScrim {
   name: string
   date: string
   teamName: string | null
+  teamName2: string | null
+  payloadTeamId: number | null
+  payloadTeamId2: number | null
   mapCount: number
   maps: { result: 'win' | 'loss' | 'draw' | null }[]
 }
 
 export default function ScrimAnalyticsDashboard() {
   const { user } = useAuth<Person>()
-  const { access } = useAccess()
-  const [teams, setTeams] = useState<TeamRow[] | null>(null)
-  const [recent, setRecent] = useState<RecentScrim[] | null>(null)
+  return <ScrimDashboardContent key={user?.id} />
+}
 
-  useEffect(() => {
-    let cancelled = false
-    ;(async () => {
-      try {
-        const [teamsRes, scrimsRes] = await Promise.all([
-          fetch('/api/scrim-teams'),
-          fetch('/api/scrims?limit=5'),
-        ])
-        const teamsData = await teamsRes.json()
-        const scrimsData = await scrimsRes.json()
-        if (cancelled) return
-        setTeams(teamsData.teams ?? [])
-        setRecent(scrimsData.scrims ?? [])
-      } catch {
-        if (!cancelled) {
-          setTeams([])
-          setRecent([])
-        }
-      }
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [])
+function ScrimDashboardContent() {
+  const { user } = useAuth<Person>()
+  const { access, loading: accessLoading, refresh } = useAccess()
+  const teamStats = useStats<{ teams: TeamRow[] }>('/api/scrim-teams')
+  const recentStats = useStats<{ scrims: RecentScrim[] }>('/api/scrims?limit=5')
+  const teams = teamStats.data?.teams ?? []
+  const recent = recentStats.data?.scrims ?? []
+  const error = teamStats.error || recentStats.error
+  const retry = () => {
+    if (teamStats.error) teamStats.retry()
+    if (recentStats.error) recentStats.retry()
+  }
 
   const firstName = (user?.name as string | undefined)?.split(' ')[0]
 
@@ -81,8 +73,12 @@ export default function ScrimAnalyticsDashboard() {
         <h1 className="scrim-page__title">Scrim Analytics{firstName ? ` · ${firstName}` : ''}</h1>
       </div>
 
-      {teams == null || recent == null ? (
+      {error ? (
+        <ErrorCard message={error} onRetry={retry} />
+      ) : teamStats.loading || recentStats.loading || (!access && accessLoading) ? (
         <LoadingCard message="Loading dashboard…" />
+      ) : !access ? (
+        <ErrorCard message="Could not load your permissions." onRetry={refresh} />
       ) : (
         <>
           {/* Teams overview */}
@@ -127,12 +123,13 @@ export default function ScrimAnalyticsDashboard() {
               </h2>
               <div style={{ display: 'grid', gap: 8, marginBottom: 24 }}>
                 {recent.map((s) => {
-                  const wins = s.maps.filter((m) => m.result === 'win').length
-                  const losses = s.maps.filter((m) => m.result === 'loss').length
+                  const secondSide = isSecondSide(s, access)
+                  const wins = s.maps.filter((m) => mapResult(m.result, secondSide) === 'win').length
+                  const losses = s.maps.filter((m) => mapResult(m.result, secondSide) === 'loss').length
                   return (
                     <Link
                       key={s.id}
-                      href={`/admin/scrim?scrimId=${s.id}`}
+                      href={scrimHref(s.id, secondSide ? s.payloadTeamId2 : s.payloadTeamId)}
                       style={{
                         display: 'flex',
                         alignItems: 'center',

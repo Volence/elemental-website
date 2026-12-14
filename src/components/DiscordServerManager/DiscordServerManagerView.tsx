@@ -1,7 +1,7 @@
 'use client'
 
 import React, { useState, useEffect, useRef } from 'react'
-import { AdminTabs, tabPanelProps, useUrlParamState } from '@/admin-kit'
+import { AdminTabs, resolveVisibleTab, tabPanelProps, useUrlParamState } from '@/admin-kit'
 import { AlertModal, ConfirmModal } from './Modal'
 import { EditTemplateModal } from './EditTemplateModal'
 import { ApplyTemplateModal } from './ApplyTemplateModal'
@@ -18,7 +18,23 @@ import ServersTab from './ServersTab'
 import LoggingTab from './LoggingTab'
 import { AlertTriangle, BarChart3, Bot, CheckCircle, Circle, Copy, Drama, Edit, FileText, Folder, Heart, Info, LayoutList, Lightbulb, Megaphone, MessageCircle, MessageSquare, Rocket, Save, Server, Spade, Trash2, Trophy, User, Volume2 } from 'lucide-react'
 
-type DsmTab = 'structure' | 'stats' | 'health' | 'templates' | 'team-cards' | 'announcements' | 'twitch-live' | 'watched-threads' | 'provision-team' | 'faceit-updates' | 'clone-server' | 'servers' | 'logging'
+function serverTabs(isPrimarySelected: boolean) {
+  return [
+    { id: 'structure', label: 'Structure', icon: <LayoutList size={14} /> },
+    { id: 'stats', label: 'Statistics', icon: <BarChart3 size={14} /> },
+    { id: 'health', label: 'Health Check', icon: <Heart size={14} /> },
+    { id: 'templates', label: 'Templates', icon: <Folder size={14} /> },
+    { id: 'team-cards', label: 'Team Cards', icon: <Spade size={14} />, hidden: !isPrimarySelected },
+    { id: 'announcements', label: 'Announcements', icon: <Megaphone size={14} />, hidden: !isPrimarySelected },
+    { id: 'twitch-live', label: 'Live Roster', icon: <Circle size={12} />, hidden: !isPrimarySelected },
+    { id: 'watched-threads', label: 'Threads', icon: <MessageSquare size={14} /> },
+    { id: 'faceit-updates', label: 'FaceIt Updates', icon: <Trophy size={14} />, hidden: !isPrimarySelected },
+    { id: 'provision-team', label: 'Provision Team', icon: <Rocket size={14} /> },
+    { id: 'clone-server', label: 'Clone Server', icon: <Copy size={14} /> },
+    { id: 'servers', label: 'Servers', icon: <Server size={14} /> },
+    { id: 'logging', label: 'Logging', icon: <FileText size={14} /> },
+  ]
+}
 const TABS_ID = 'dsm'
 
 interface DiscordChannel {
@@ -106,7 +122,6 @@ const DiscordServerManagerView = () => {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [activeTabParam, setActiveTab] = useUrlParamState('tab', 'structure')
-  const activeTab = activeTabParam as DsmTab
   
   // Template form state
   const [selectedCategoryId, setSelectedCategoryId] = useState('')
@@ -148,6 +163,9 @@ const DiscordServerManagerView = () => {
 
   const [servers, setServers] = useState<Array<{ id: number; label: string; guildId: string; isPrimary: boolean; region?: string | null }>>([])
   const [selectedServerId, setSelectedServerId] = useState<string>('')
+  const isPrimarySelected = selectedServerId === '' || servers.find((s) => String(s.id) === selectedServerId)?.isPrimary === true
+  const tabs = serverTabs(isPrimarySelected)
+  const activeTab = resolveVisibleTab(tabs, activeTabParam, 'structure')
   const currentServer = useRef('')
   const serverIdMounted = useRef(false)
 
@@ -193,7 +211,6 @@ const DiscordServerManagerView = () => {
     return url + (url.includes('?') ? '&' : '?') + 'serverId=' + encodeURIComponent(selectedServerId)
   }
 
-  const isPrimarySelected = selectedServerId === '' || servers.find((s) => String(s.id) === selectedServerId)?.isPrimary === true
   const selectedGuildId =
     selectedServerId === ''
       ? servers.find((s) => s.isPrimary)?.guildId
@@ -754,7 +771,7 @@ const DiscordServerManagerView = () => {
               setHealth(null)
               setSelectedServerId(e.target.value)
               const primaryNow = e.target.value === '' || servers.find((s) => String(s.id) === e.target.value)?.isPrimary
-              if (!primaryNow && ['team-cards', 'announcements', 'twitch-live', 'faceit-updates'].includes(activeTab)) {
+              if (!primaryNow && resolveVisibleTab(serverTabs(false), activeTabParam, 'structure') !== activeTabParam) {
                 setActiveTab('structure')
               }
             }}
@@ -775,21 +792,7 @@ const DiscordServerManagerView = () => {
         defaultTab="structure"
         accent="primary"
         label="Discord server sections"
-        tabs={[
-          { id: 'structure', label: 'Structure', icon: <LayoutList size={14} /> },
-          { id: 'stats', label: 'Statistics', icon: <BarChart3 size={14} /> },
-          { id: 'health', label: 'Health Check', icon: <Heart size={14} /> },
-          { id: 'templates', label: 'Templates', icon: <Folder size={14} /> },
-          { id: 'team-cards', label: 'Team Cards', icon: <Spade size={14} />, hidden: !isPrimarySelected },
-          { id: 'announcements', label: 'Announcements', icon: <Megaphone size={14} />, hidden: !isPrimarySelected },
-          { id: 'twitch-live', label: 'Live Roster', icon: <Circle size={12} />, hidden: !isPrimarySelected },
-          { id: 'watched-threads', label: 'Threads', icon: <MessageSquare size={14} /> },
-          { id: 'faceit-updates', label: 'FaceIt Updates', icon: <Trophy size={14} />, hidden: !isPrimarySelected },
-          { id: 'provision-team', label: 'Provision Team', icon: <Rocket size={14} /> },
-          { id: 'clone-server', label: 'Clone Server', icon: <Copy size={14} /> },
-          { id: 'servers', label: 'Servers', icon: <Server size={14} /> },
-          { id: 'logging', label: 'Logging', icon: <FileText size={14} /> },
-        ]}
+        tabs={tabs}
       />
 
       <div className="tab-content" {...tabPanelProps(TABS_ID, activeTab)}>

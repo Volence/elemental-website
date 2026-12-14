@@ -1,5 +1,6 @@
 'use client'
 
+import { scrimHref } from '@/components/ScrimShared/perspective'
 import { formatScrimDate } from '@/components/ScrimShared/date'
 
 import Link from 'next/link'
@@ -255,7 +256,7 @@ function OverviewTab({ data }: { data: TeamData }) {
         <h3 className="scrim-detail__card-title">Recent Scrims</h3>
         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
           {recentScrims.map(s => {
-            const href = `/admin/scrim?scrimId=${s.id}`
+            const href = scrimHref(s.id, data.teamId)
             return (
               <a key={s.id} href={href} style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '10px 12px', background: BG_BASE, borderRadius: '8px', textDecoration: 'none', cursor: 'pointer', transition: 'background 0.15s' }} onMouseEnter={e => (e.currentTarget.style.background = BG_CARD_HOVER)} onMouseLeave={e => (e.currentTarget.style.background = BG_BASE)}>
                 <div style={{ flex: 1, minWidth: 0 }}>

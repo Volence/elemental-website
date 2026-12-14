@@ -260,11 +260,17 @@ export async function GET(req: NextRequest) {
     },
   } : {}
 
-  // Build player_name -> personId map from scrim_player_stats (first non-null per player)
+  // A historical map can include opponents and former teammates. Only attach
+  // profile links for people the viewer can open through /api/player-stats.
+  const restrictToRoster = !authScope.isFullAccess && authScope.teamIds.length > 0
   const personIdRows = await prisma.$queryRaw<Array<{ player_name: string; personId: number | null }>>`
     SELECT DISTINCT ON (player_name) player_name, "personId"
-    FROM scrim_player_stats
+    FROM scrim_player_stats ps
     WHERE "mapDataId" = ${mapId} AND "personId" IS NOT NULL
+      AND (${!restrictToRoster} OR ps."personId" = ${authScope.personId} OR EXISTS (
+        SELECT 1 FROM teams_roster tr
+        WHERE tr.person_id = ps."personId" AND tr."_parent_id" = ANY(${authScope.teamIds}::int[])
+      ))
   `
   const personIdMap = new Map<string, number>()
   for (const row of personIdRows) {

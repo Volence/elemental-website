@@ -59,9 +59,19 @@ export function tabPanelProps(prefix: string, id: string) {
   return { role: 'tabpanel' as const, id: tabPanelId(prefix, id), 'aria-labelledby': tabId(prefix, id), tabIndex: 0 }
 }
 
+/** Keep the selected tab and its panel in sync after role changes or stale bookmarks. */
+export function resolveVisibleTab(tabs: AdminTab[], requested: string, fallback: string) {
+  const visible = tabs.filter((tab) => !tab.hidden)
+  return visible.find((tab) => tab.id === requested)?.id
+    ?? visible.find((tab) => tab.id === fallback)?.id
+    ?? visible[0]?.id
+    ?? fallback
+}
+
 function UrlTabs(props: UrlModeProps) {
   const param = props.param ?? 'tab'
-  const [active] = useUrlParamState(param, props.defaultTab)
+  const [requested] = useUrlParamState(param, props.defaultTab)
+  const active = resolveVisibleTab(props.tabs, requested, props.defaultTab)
   const router = useRouter()
   const pathname = usePathname()
   const { onChange: onChangeProp, defaultTab, keepParams } = props

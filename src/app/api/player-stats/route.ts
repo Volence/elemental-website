@@ -50,13 +50,17 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Not authenticated' }, { status: 401 })
   }
 
+  const personId = personIdStr === null ? null : Number(personIdStr)
+  if (personId !== null && (!Number.isSafeInteger(personId) || personId < 1 || String(personId) !== personIdStr)) {
+    return NextResponse.json({ error: 'Invalid person ID' }, { status: 400 })
+  }
+
   // A signed-in person with no scrim access at all (no team, not an external uploader) still
   // owns their own stats page. They may read exactly one thing: themselves.
   const hasScrimAccess = scope.isFullAccess || scope.teamIds.length > 0 || scope.canUploadExternalScrims
   if (!hasScrimAccess) {
-    const selfId = personIdStr ? parseInt(personIdStr) : NaN
-    if (!isNaN(selfId) && selfId === scope.personId) {
-      return getPlayerDetailByPerson(selfId, range)
+    if (personId === scope.personId) {
+      return getPlayerDetailByPerson(personId, range)
     }
     return NextResponse.json({ error: 'Access denied - you can only view your own stats' }, { status: 403 })
   }
@@ -81,6 +85,11 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ players: [] })
     }
   }
+  // Managers and coaches can have a team without being listed on its playing roster.
+  if (personId === scope.personId) {
+    return getPlayerDetailByPerson(personId, range, { scopedScrimIds })
+  }
+
   // For non-full-access users, restrict to teammates only (competitive integrity)
   let allowedPersonIds: Set<number> | null = null
   if (scope && !scope.isFullAccess && scope.teamIds.length > 0) {
@@ -92,15 +101,11 @@ export async function GET(req: NextRequest) {
     allowedPersonIds = new Set(rosterRows.map(r => r.person_id))
   }
 
-  if (personIdStr) {
-    const personId = parseInt(personIdStr)
-    if (!isNaN(personId)) {
-      // Block non-teammates for players
-      if (allowedPersonIds && !allowedPersonIds.has(personId)) {
-        return NextResponse.json({ error: 'Access denied - you can only view stats for your teammates' }, { status: 403 })
-      }
-      return getPlayerDetailByPerson(personId, range, { scopedScrimIds })
+  if (personId !== null) {
+    if (allowedPersonIds && !allowedPersonIds.has(personId)) {
+      return NextResponse.json({ error: 'Access denied - you can only view stats for your teammates' }, { status: 403 })
     }
+    return getPlayerDetailByPerson(personId, range, { scopedScrimIds })
   }
 
   if (playerName) {
