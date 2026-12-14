@@ -1,235 +1,25 @@
-# FaceIt Integration - Quick Start (3 Steps)
+# FACEIT setup and sync
 
-## Overview
+## Select a league
 
-FaceIt integration has been streamlined to a simple 3-step process. All FaceIt configuration is managed through Team pages, with smart filtering to prevent configuration errors.
+Open **Competition → FaceIt** and check the season, region, division and conference. The [season rollover](FACEIT_SEASON_TRANSITION_GUIDE.md) can create templates and match teams to their registrations. Review the proposed moves before applying them.
 
-## Step 1: League Templates (created by the season rollover)
+For a manual template, paste the standings URL with the stage and conference selected. If the helper finds multiple championships, open the correct conference on FACEIT and copy that link. A tournament template is unnecessary for league fixtures.
 
-League templates hold the FACEIT ids (league, season, stage, championship) for
-one division in one region. They are created by the **Roll over to Season N**
-action on the FaceIt page (`/admin/collections/faceit-leagues`), which
-reads the whole season from FACEIT and also moves every team to the division
-it registered in. See `FACEIT_SEASON_TRANSITION_GUIDE.md`.
+## Connect a team
 
-Creating a template by hand (Create New, paste a standings URL into the URL
-helper) is only needed for an unusual league outside the FACEIT season tree.
+1. In **Teams**, open the team’s FACEIT settings and enable tracking.
+2. Paste the team profile link into the team ID helper. Select the active league and save.
+3. Click **Sync from FaceIt Now**. Check the timestamp, record and upcoming opponents. A repeat sync with unchanged fixtures should report zero matches created or updated.
 
----
+Switching leagues retires the previous active season. Clearing the league removes the active selection. To return to a finalized season, restore it from the league admin first.
 
-## Step 2: Enable FaceIt on Team
+## Review sync problems
 
-Once a league template exists, enabling FaceIt for a team is just 3 fields.
+- **Some teams failed.** Check the named teams in the bulk results. Confirm the saved team ID, stage and championship, then retry those rows. A registration lookup failure leaves registration status unknown.
+- **Fixtures synced but standings are unavailable.** Fixtures can appear before standings. The previous record and timestamp stay in place until FACEIT returns standings for that team.
+- **A manually entered match appears twice.** Check its FACEIT room ID before syncing. Start time alone cannot reliably identify a match.
+- **A match moved.** Check production coverage again. A scheduled time change of at least one minute clears staffing on the moved match and triggers notifications after the save.
+- **Finalization stopped.** Check the championship and match history. An empty or incomplete archive blocks finalization for that league. Other leagues may already have finalized. Resolve the reported errors and retry before moving teams.
 
-1. **Navigate to**: Teams → [Your Team] → **FaceIt Integration** tab
-
-2. **Check** "Enable FaceIt competitive tracking"
-
-3. **Enter FaceIt Team ID**:
-   - Find this in the team's FaceIt profile URL
-   - Example: `bc03efbc-725a-42f2-8acb-c8ee9783c8ae`
-
-4. **Select "Current FaceIt League"** from dropdown:
-   - Choose the league template you created in Step 1
-   - Example: "Season 7 Advanced NA"
-
-5. **Save**
-   - This automatically creates a FaceIt Season entry in the background
-   - Links the team to the league
-
-6. **Click "Sync from FaceIt Now"** button
-   - Fetches current standings
-   - Creates/updates match records with dates, times, opponents
-   - Pulls FaceIt lobby room links
-
-**Team is now FaceIt-enabled!** ✅
-
-### What Happens Behind the Scenes
-
-When you save:
-- A FaceIt Season entry is auto-created with data from the league template
-- Championship, League, Season, and Stage IDs are populated automatically
-- The season is marked as active
-- Old seasons (if any) are marked inactive for historical tracking
-
----
-
-## Step 3: Create Tournament Template (Optional)
-
-If you want to use the match generation system with FaceIt tournaments:
-
-1. **Navigate to**: Tournament Templates → **Create New**
-
-2. **Fill in basic tournament info**:
-   - Name (e.g., "FACEIT S7 Advanced NA")
-   - Start/end dates
-   - Description
-
-3. **Check** "IS FACEIT TOURNAMENT"
-
-4. **Check** "FACEIT AUTO SYNC" (recommended)
-
-5. **Select "FaceIt League"** (optional but recommended):
-   - Choose the same league template
-   - This enables precise team filtering
-
-6. **Use Bulk Team Selection**:
-   - If you selected a league: **Only teams in that specific league will appear**
-   - If no league selected: All FaceIt-enabled teams will appear
-   - Non-FaceIt teams are automatically hidden
-
-7. **Save**
-
-**Done!** Matches will auto-generate from FaceIt API when sync runs.
-
----
-
-## Data Flow
-
-The simplified workflow eliminates all data duplication:
-
-```
-Admin creates league template (once)
-        ↓
-Team selects league → Season auto-created
-        ↓
-Click sync button → Matches fetched from FaceIt
-        ↓
-Display on frontend
-```
-
-Everything flows from the team's league selection. **No duplicate data entry needed.**
-
----
-
-## Historical Data
-
-- **Past Seasons**: Automatically marked `isActive: false` when a team switches leagues
-- **View History**: Query `faceit-seasons` collection with `isActive: false`
-- **Matches**: Remain in `matches` collection, linked to season via `faceitSeasonId`
-
-To display historical seasons on frontend:
-```typescript
-const historicalSeasons = await payload.find({
-  collection: 'faceit-seasons',
-  where: {
-    and: [
-      { team: { equals: teamId } },
-      { isActive: { equals: false } },
-    ],
-  },
-  sort: '-seasonName',
-})
-```
-
-To get recent matches for a season:
-```typescript
-const recentMatches = await payload.find({
-  collection: 'matches',
-  where: {
-    and: [
-      { syncedFromFaceit: { equals: true } },
-      { faceitSeasonId: { equals: seasonId } },
-    ],
-  },
-  sort: '-date',
-  limit: 10,
-})
-```
-
----
-
-## Architecture Changes
-
-### What Was Removed (Eliminating Duplication)
-- ❌ Team page: 4 ID fields (championship, league, season, stage)
-- ❌ Team page: `faceitHideHistoricalSeasons` checkbox
-- ❌ FaceitSeasons: `recentMatches` array
-- ❌ FaceitSeasonsArchive: Entire collection deleted
-
-### What Was Added (Simplifying Workflow)
-- ✅ Team page: `currentFaceitLeague` relationship
-- ✅ Tournament page: `faceitLeague` relationship
-- ✅ Smart auto-creation of seasons via hook
-- ✅ Precise team filtering based on league selection
-
-### Collections
-- **FaceitLeagues**: Admin-only, hidden from navigation (access via URL)
-- **FaceitSeasons**: Hidden from navigation, auto-managed through team pages
-- **Teams**: Single source of truth for FaceIt configuration
-- **Matches**: Source of truth for match data
-
----
-
-## Troubleshooting
-
-### "No league templates in dropdown"
-- League templates are admin-only
-- Access: `/admin/collections/faceit-leagues`
-- Create at least one template first
-
-### "Sync button says missing league"
-- Make sure you've selected a league from the dropdown
-- Save the team before clicking sync
-- Verify the league template has all required IDs
-
-### "Team filtering not working in tournament templates"
-- Ensure `faceitEnabled` is checked on teams
-- Ensure teams have `currentFaceitLeague` selected
-- If tournament has league selected, only teams in that league show
-
-### "Historical seasons not showing"
-- Query with `isActive: false` filter
-- Seasons are auto-archived when team switches leagues
-- Data is preserved, just marked inactive
-
----
-
-## For Developers
-
-### Key Files Modified
-1. `src/collections/Teams/index.ts` - Simplified FaceIt tab, added hook
-2. `src/collections/FaceitSeasons/index.ts` - Hidden from nav, removed duplication
-3. `src/collections/FaceitLeagues/index.ts` - Admin-only visibility
-4. `src/collections/TournamentTemplates/index.ts` - Added league link, smart filtering
-5. `src/components/FaceitSyncButton.tsx` - Fetches league data for sync
-6. `src/utilities/faceitSync.ts` - Queries teams by league relationship
-
-### Database Schema
-- `teams.current_faceit_league_id` → `faceit_leagues.id`
-- `tournament_templates.faceit_league_id` → `faceit_leagues.id`
-- `faceit_seasons.faceit_league` → `faceit_leagues.id`
-- `faceit_seasons.is_active` - Boolean flag for active/inactive
-
-### API Endpoints
-- `GET /api/faceit-leagues` - Fetch league templates (read-only)
-- `GET /api/faceit-seasons` - Fetch season data (includes inactive)
-- `POST /api/faceit/sync/[teamId]` - Manual sync for specific team
-- `POST /api/faceit/sync` - Bulk sync all enabled teams (cron)
-
----
-
-## Benefits
-
-1. ✅ **Zero data duplication** - every piece of data has one home
-2. ✅ **Impossible to misconfigure** - filtering prevents errors
-3. ✅ **3-step workflow** instead of 5+
-4. ✅ **Historical data** automatically tracked via inactive flag
-5. ✅ **Single collection** for all seasons (simpler to maintain)
-6. ✅ **Tournament templates** enforce league consistency
-
----
-
-## Next Steps
-
-- **For Production**: Set up cron job to call `/api/faceit/sync` daily
-- **For Frontend**: Add competitive section to team pages using season data
-- **For Season 8**: Just create a new league template, teams can switch to it
-
----
-
-## Additional Resources
-
-- **Complete API Reference**: See `FACEIT_API_COMPLETE_REFERENCE.md`
-- **Integration Testing**: See `FACEIT_INTEGRATION_TESTING_GUIDE.md`
-- **API Documentation**: https://docs.faceit.com/docs/data-api/
+The scheduled full sync checks both regular seasons and playoffs. The public team page shows completed results separately from scheduled games. Use **Hide historical data** on a season to omit it from public history.

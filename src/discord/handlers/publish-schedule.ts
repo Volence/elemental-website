@@ -35,7 +35,13 @@ export async function syncScheduleMessages(
 ): Promise<string[]> {
   const existing: Array<Message | null> = []
   for (const id of existingIds) {
-    existing.push(await thread.messages.fetch(id).catch(() => null))
+    try {
+      existing.push(await thread.messages.fetch(id))
+    } catch (error) {
+      // Only Discord's Unknown Message means it is safe to replace the old post.
+      if ((error as { code?: number })?.code !== 10008) throw error
+      existing.push(null)
+    }
   }
   const owned = existing.slice(0, contents.length)
   const editInPlace = !replace && contents.length <= existingIds.length && owned.every((m) => m !== null)
@@ -47,9 +53,17 @@ export async function syncScheduleMessages(
       ids.push(message.id)
     }
   } else {
-    for (const content of contents) {
-      const message = await thread.send(content as any)
-      ids.push(message.id)
+    const sent: Message[] = []
+    try {
+      for (const content of contents) {
+        const message = await thread.send(content as any)
+        sent.push(message)
+        ids.push(message.id)
+      }
+    } catch (error) {
+      // Keep the previous schedule intact if a multipart replacement fails.
+      await Promise.allSettled(sent.map(message => message.delete()))
+      throw error
     }
   }
 
@@ -65,7 +79,7 @@ export async function syncScheduleMessages(
 /**
  * Publish schedule to team's Calendar thread
  */
-export async function publishScheduleToDiscord(pollId: number): Promise<{ success: boolean; error?: string }> {
+export async function publishScheduleToDiscord(pollId: number, expectedLastUpdated?: string | null): Promise<{ success: boolean; error?: string }> {
   try {
     // Ensure bot is connected (lazy init if needed)
     const client = await ensureDiscordClient()
@@ -98,6 +112,9 @@ export async function publishScheduleToDiscord(pollId: number): Promise<{ succes
     }
 
     const schedule = poll.schedule as ScheduleData | null
+    if (expectedLastUpdated !== undefined && (schedule?.lastUpdated ?? null) !== expectedLastUpdated) {
+      return { success: false, error: 'The saved lineup changed. Reload and review it before sending to Discord.' }
+    }
     if (!schedule || !schedule.days || schedule.days.length === 0) {
       return { success: false, error: 'No schedule data to publish' }
     }

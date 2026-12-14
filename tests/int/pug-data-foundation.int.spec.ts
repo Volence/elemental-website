@@ -91,9 +91,9 @@ describe('PUG Payload API routes', () => {
     expect([401, 403]).toContain(res.status)
   })
 
-  it('GET /api/pug-players returns 401 without auth', async () => {
+  it('the retired pug-players collection is no longer exposed', async () => {
     const res = await fetch('http://localhost:3000/api/pug-players')
-    expect([401, 403]).toContain(res.status)
+    expect(res.status).toBe(404)
   })
 
   it('GET /api/pug-matches returns 401 without auth', async () => {

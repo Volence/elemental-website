@@ -1,3 +1,4 @@
+import { Prisma } from '../../generated/prisma/client'
 import prisma from '@/lib/prisma'
 import configPromise from '@payload-config'
 import { getPayload } from 'payload'
@@ -28,10 +29,11 @@ export { ACTIVE_LOBBY_STATUSES, blocksNewLobby, type ActiveLobbyRef }
 
 /** The lobby currently holding this player, or null. */
 export async function findActiveLobbyForUser(userId: number): Promise<ActiveLobbyRef | null> {
-  const membership = await prisma.pugLobbyPlayer.findFirst({
+  const memberships = await prisma.pugLobbyPlayer.findMany({
     where: { userId, lobby: { status: { in: ACTIVE_LOBBY_STATUSES as any } } },
     include: { lobby: true },
   })
+  const membership = memberships.find(m => blocksNewLobby(m.lobby)) ?? memberships[0]
   if (!membership) return null
   const { lobbyNumber, status, pendingResult } = membership.lobby
   return { lobbyNumber, status, pendingResult }
@@ -138,7 +140,7 @@ export async function joinLobby(lobbyId: number, userId: number, roles: string[]
     const lobby = await tx.pugLobby.findUniqueOrThrow({ where: { id: lobbyId } })
     if (lobby.status !== 'OPEN') throw new Error('Lobby is not accepting players')
 
-    const existingMembership = await tx.pugLobbyPlayer.findFirst({
+    const memberships = await tx.pugLobbyPlayer.findMany({
       where: {
         userId,
         lobbyId: { not: lobbyId },
@@ -147,10 +149,8 @@ export async function joinLobby(lobbyId: number, userId: number, roles: string[]
       include: { lobby: true },
     })
 
-    if (existingMembership) {
-      if (blocksNewLobby(existingMembership.lobby)) {
-        throw new Error('You are already in an active lobby')
-      }
+    if (memberships.some(m => blocksNewLobby(m.lobby))) {
+      throw new Error('You are already in an active lobby')
     }
 
     const allPlayers = await tx.pugLobbyPlayer.findMany({ where: { lobbyId } })
@@ -179,10 +179,11 @@ export async function joinLobby(lobbyId: number, userId: number, roles: string[]
   })
 }
 
-export async function leaveLobby(lobbyId: number, userId: number): Promise<void> {
+export async function leaveLobby(lobbyId: number, userId: number, options?: { confirmDraft: boolean }): Promise<void> {
   const lobby = await prisma.pugLobby.findUniqueOrThrow({ where: { id: lobbyId } })
 
   if (lobby.status === 'DRAFTING') {
+    if (options?.confirmDraft === false) throw new Error('Draft just started. Run /pug leave again to review the penalty.')
     // Re-check status atomically to avoid racing with advanceToMapVote
     const still = await prisma.pugLobby.updateMany({
       where: { id: lobbyId, status: 'DRAFTING' },
@@ -1058,7 +1059,7 @@ export async function reportResult(
   if (!captain) throw new Error('Only captains can report results')
 
   const updated = await prisma.pugLobby.updateMany({
-    where: { id: lobbyId, status: { in: ['IN_PROGRESS', 'REPORTING'] } },
+    where: { id: lobbyId, status: { in: ['IN_PROGRESS', 'REPORTING'] }, pendingResult: { equals: Prisma.AnyNull } },
     data: {
       status: 'REPORTING',
       reportingAt: new Date(),

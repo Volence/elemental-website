@@ -1,8 +1,10 @@
+import { invalidateTeamChoices } from '@/discord/utils/teamChoices'
 import { revalidateTag } from 'next/cache'
 import type { CollectionAfterChangeHook, CollectionAfterDeleteHook } from 'payload'
 
 /** Drops the cached `getAllTeams()` result (tag `teams`) whenever a team changes. */
 function revalidateTeamsTag(): void {
+  invalidateTeamChoices()
   try {
     revalidateTag('teams')
   } catch {

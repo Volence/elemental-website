@@ -1,3 +1,4 @@
+import { PRIMARY_ONLY_COMMANDS } from '../commands/register'
 import type { Interaction, ChatInputCommandInteraction, ButtonInteraction } from 'discord.js'
 import { getPayload } from 'payload'
 import configPromise from '@payload-config'
@@ -83,6 +84,17 @@ export function setupInteractionHandlers(): void {
       }
     } catch (error) {
       console.error('Error handling interaction:', error)
+      // Acknowledge before logging, even when Payload itself is down.
+      if (interaction.isRepliable()) {
+        const content = 'Could not complete this request. Please try again.'
+        if (interaction.deferred && !interaction.replied && interaction.isChatInputCommand()) {
+          await interaction.editReply({ content, components: [] }).catch(() => {})
+        } else if (interaction.deferred || interaction.replied) {
+          await interaction.followUp({ content, ephemeral: true }).catch(() => {})
+        } else {
+          await interaction.reply({ content, ephemeral: true }).catch(() => {})
+        }
+      }
 
       try {
         const payload = await getPayload({ config: configPromise })
@@ -94,24 +106,6 @@ export function setupInteractionHandlers(): void {
           severity: 'high',
         })
       } catch {}
-
-      // Only try to respond if the interaction is still valid and hasn't timed out
-      if (interaction.isRepliable()) {
-        try {
-          const errorMessage = 'An error occurred while processing your request.'
-          if (interaction.deferred || interaction.replied) {
-            await interaction.followUp({ content: errorMessage, ephemeral: true }).catch(() => {
-              // Interaction token expired, can't respond
-            })
-          } else {
-            await interaction.reply({ content: errorMessage, ephemeral: true }).catch(() => {
-              // Interaction token expired, can't respond
-            })
-          }
-        } catch (replyError) {
-          // Silently fail if we can't send the error message
-        }
-      }
     }
   })
 }
@@ -119,6 +113,10 @@ export function setupInteractionHandlers(): void {
 async function handleChatCommand(interaction: ChatInputCommandInteraction): Promise<void> {
   const { commandName } = interaction
 
+  if (PRIMARY_ONLY_COMMANDS.includes(commandName) && interaction.guildId !== process.env.DISCORD_GUILD_ID) {
+    await interaction.reply({ content: 'Use this command in the main ELMT server.', ephemeral: true })
+    return
+  }
   if (commandName === 'team') {
     const subcommand = interaction.options.getSubcommand()
 
@@ -178,6 +176,8 @@ async function handleChatCommand(interaction: ChatInputCommandInteraction): Prom
       default:
         await interaction.reply({ content: '❌ Unknown /pug subcommand', ephemeral: true })
     }
+  } else {
+    await interaction.reply({ content: 'This command is no longer available. Refresh Discord to see the current commands.', ephemeral: true })
   }
 }
 
@@ -186,6 +186,8 @@ async function handleAutocomplete(interaction: any): Promise<void> {
 
   if (commandName === 'team' || commandName === 'casting-sheet') {
     await handleTeamAutocomplete(interaction)
+  } else {
+    await interaction.respond([])
   }
 }
 

@@ -1,3 +1,4 @@
+import { channelGroup } from '@/discord/channelTypes'
 import { NextRequest, NextResponse } from 'next/server'
 import { ensureDiscordClient } from '@/discord/bot'
 import { authenticateRequest, requireAdmin } from '@/utilities/apiAuth'
@@ -10,10 +11,10 @@ export async function POST(request: NextRequest) {
   if (adminCheck) return adminCheck
 
   try {
-    const { id, position, parentId, type, serverId } = await request.json()
+    const { id, targetId, parentId, type, serverId } = await request.json()
 
-    if (!id || position === undefined) {
-      return NextResponse.json({ error: 'ID and position are required' }, { status: 400 })
+    if (!id || !targetId || id === targetId || !['category', 'channel'].includes(type)) {
+      return NextResponse.json({ error: 'Source and target IDs are required' }, { status: 400 })
     }
 
     const client = await ensureDiscordClient()
@@ -33,58 +34,22 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Guild not found' }, { status: 404 })
     }
 
-    // Fetch the channel from Discord (not cache) to ensure it exists
-    let channel
-    try {
-      channel = await guild.channels.fetch(id)
-    } catch (fetchError) {
-      console.error('Failed to fetch channel:', fetchError)
-      return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+    // Resolve both IDs against the same fresh snapshot. A drag only changes
+    // position. Calling setParent here resets channel permission exceptions.
+    const channels = await guild.channels.fetch()
+    const channel = channels.get(id)
+    const target = channels.get(targetId)
+    if (!channel || !target || !('setPosition' in channel) || !('position' in target)) {
+      return NextResponse.json({ error: 'Channels changed. Refresh and try again.' }, { status: 409 })
     }
-
-    if (!channel) {
-      return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+    const group = channelGroup(channel.type)
+    if (!group || (type === 'category') !== (group === 'category') ||
+        group !== channelGroup(target.type) || channel.parentId !== target.parentId ||
+        (type === 'channel' && channel.parentId !== parentId)) {
+      return NextResponse.json({ error: 'Reorder within the same category and channel group. Voice channels are sorted separately.' }, { status: 400 })
     }
-
-    const channelWithPosition = channel as any
-
-    // Move/reorder the channel or category
-    try {
-      // For non-category channels, set parent first if needed
-      if (type === 'channel' && parentId !== undefined && 'setParent' in channel && channel.type !== 4) {
-        await channelWithPosition.setParent(parentId || null)
-      }
-
-      // Set position with timeout protection
-      
-      // Create a timeout promise
-      const timeoutPromise = new Promise((_, reject) => {
-        setTimeout(() => reject(new Error('Position update timed out after 10 seconds')), 10000)
-      })
-
-      // Race between setPosition and timeout
-      await Promise.race([
-        channelWithPosition.setPosition(position),
-        timeoutPromise
-      ])
-
-      return NextResponse.json({ success: true })
-    } catch (moveError: any) {
-      console.error('Failed to move channel/category:', moveError)
-      
-      // If it times out, still return success since Discord might be processing it
-      if (moveError.message.includes('timed out')) {
-        return NextResponse.json({ 
-          success: true, 
-          warning: 'Request may still be processing' 
-        })
-      }
-      
-      return NextResponse.json(
-        { error: `Failed to move: ${moveError.message}` },
-        { status: 500 }
-      )
-    }
+    await channel.setPosition(target.position)
+    return NextResponse.json({ success: true })
   } catch (error: any) {
     console.error('Error moving:', error)
     return NextResponse.json(

@@ -40,24 +40,24 @@ export default function FaceitUpdatesTab({ onAlert }: FaceitUpdatesTabProps) {
   const fetchTeams = async () => {
     setLoading(true)
     try {
-      const response = await fetch('/api/teams?limit=100&depth=1&sort=name&where[faceitEnabled][equals]=true', {
+      const response = await fetch('/api/teams?pagination=false&depth=0&sort=name&where[faceitEnabled][equals]=true&where[active][equals]=true&where[faceitWithdrawn][not_equals]=true', {
         credentials: 'include',
       })
       if (response.ok) {
         const data = await response.json()
 
-        const seasonRes = await fetch('/api/faceit-seasons?limit=100&depth=0&where[isActive][equals]=true', {
+        const seasonRes = await fetch('/api/faceit-seasons?pagination=false&depth=0&where[or][0][isActive][equals]=true&where[or][1][inPlayoffs][equals]=true', {
           credentials: 'include',
         })
         const seasonData = seasonRes.ok ? await seasonRes.json() : { docs: [] }
         const divisionByTeamId = new Map<number, string>()
         for (const s of seasonData.docs) {
           const teamId = typeof s.team === 'object' ? s.team.id : s.team
-          if (teamId) divisionByTeamId.set(teamId, s.division || '')
+          if (teamId && (s.isActive || !divisionByTeamId.has(teamId))) divisionByTeamId.set(teamId, s.division || '')
         }
 
         setTeams(
-          data.docs.map((t: any) => ({
+          data.docs.filter((t: any) => divisionByTeamId.has(t.id)).map((t: any) => ({
             id: t.id,
             name: t.name,
             region: t.region,
@@ -78,7 +78,7 @@ export default function FaceitUpdatesTab({ onAlert }: FaceitUpdatesTabProps) {
   const handleFullRefresh = async () => {
     if (
       !await confirm({
-        message: 'This will DELETE all FaceIt update embeds and repost them in the correct order (region, then division).\n\nContinue?',
+        message: 'Refresh the FACEIT posts in region and division order? Teams that are no longer competing will be removed.',
         variant: 'danger',
       })
     ) {
@@ -95,7 +95,7 @@ export default function FaceitUpdatesTab({ onAlert }: FaceitUpdatesTabProps) {
       })
 
       const result = await response.json()
-      setLastResult(result)
+      setLastResult({ ...result, message: result.message || result.error })
 
       if (result.success) {
         onAlert('Success', result.message, 'success')
@@ -118,7 +118,7 @@ export default function FaceitUpdatesTab({ onAlert }: FaceitUpdatesTabProps) {
     return <div className="loading-state">Loading FaceIt teams...</div>
   }
 
-  const regionOrder = ['NA', 'EMEA', 'SA', 'OCE']
+  const regionOrder = ['NA', 'EMEA', 'SA', 'OCE', 'SEA', 'APAC', 'China']
   const sortedTeams = [...teams].sort((a, b) => {
     const rA = regionOrder.indexOf(a.region || 'EMEA')
     const rB = regionOrder.indexOf(b.region || 'EMEA')
@@ -149,8 +149,7 @@ export default function FaceitUpdatesTab({ onAlert }: FaceitUpdatesTabProps) {
 
         <div className="action-info">
           <p>
-            <strong>Full Refresh:</strong> Deletes all embeds and reposts in sorted order (region, then
-            division). Use to fix ordering.
+            <strong>Full Refresh:</strong> Reorders tracked team posts by region and division. Other messages stay untouched.
           </p>
         </div>
       </div>

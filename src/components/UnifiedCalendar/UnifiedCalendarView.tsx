@@ -6,7 +6,7 @@ import { Calendar, FileEdit, Globe, Link as LinkIcon, ChevronLeft, ChevronRight,
 import { AdminModal, AdminPage, AdminPageHeader, Badge, ErrorState, LoadingState, useUrlParamState } from '@/admin-kit'
 import { useAccess } from '@/access/useAccess'
 import { DEPARTMENT_KEYS, type DepartmentKey } from '@/access/titles'
-import type { ResolvedAccess } from '@/access/resolve'
+import { hasDepartment, type ResolvedAccess } from '@/access/resolve'
 import type { Department, CalendarItem } from './types'
 import { DEPARTMENTS, getDepartmentColor, getDepartmentColors } from './types'
 import { useUnifiedCalendarData } from './useUnifiedCalendarData'
@@ -21,6 +21,7 @@ import {
   parseViewMode,
   shiftPeriod,
   startOfDay,
+  taskHref,
   type CalendarViewMode,
 } from './range'
 import './UnifiedCalendar.scss'
@@ -106,6 +107,7 @@ export default function UnifiedCalendarView() {
   const { items: allItems, loading, error, unavailable, refetch } = useUnifiedCalendarData({
     startDate: range.start,
     endDate: range.end,
+    readTasks: getUserDepartments(access).length > 1,
   })
 
   const items = useMemo(() => allItems.filter((item) => enabledDepartments.includes(item.department)), [allItems, enabledDepartments])
@@ -368,9 +370,17 @@ export default function UnifiedCalendarView() {
     if (!selectedItem) return null
     const color = getDepartmentColor(selectedItem.department)
     const long: Intl.DateTimeFormatOptions = { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }
-    const when = selectedItem.dateEnd
-      ? `${selectedItem.date.toLocaleDateString('en-US', long)} - ${selectedItem.dateEnd.toLocaleDateString('en-US', long)}`
-      : `${selectedItem.date.toLocaleDateString('en-US', long)}, ${selectedItem.date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })}`
+    const day = (d: Date) => d.toLocaleDateString('en-US', long)
+    const time = (d: Date) => d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })
+    const { date, dateEnd } = selectedItem
+    let when = day(date)
+    if (!selectedItem.dateOnly) when += `, ${time(date)}`
+    if (dateEnd) when += ` – ${isSameDay(date, dateEnd) ? '' : day(dateEnd) + ', '}${time(dateEnd)}`
+    const mine = getUserDepartments(access)
+    const requester = selectedItem.meta?.requestedByDepartment as Department | undefined
+    const href = selectedItem.type === 'task' && requester && mine.includes(requester) && !mine.includes(selectedItem.department)
+      ? taskHref(requester, selectedItem.id)
+      : selectedItem.href
     const deptLabel = DEPARTMENTS.find((d) => d.value === selectedItem.department)?.label ?? selectedItem.department
     const openLabel = selectedItem.type === 'task' ? 'Open task' : selectedItem.type === 'match' ? 'Open match' : 'Open event'
 
@@ -386,7 +396,7 @@ export default function UnifiedCalendarView() {
             <button type="button" className="kit-btn" onClick={() => setSelectedItem(null)}>
               Close
             </button>
-            <Link href={selectedItem.href} className="kit-btn kit-btn--primary">
+            <Link href={href} className="kit-btn kit-btn--primary">
               <ExternalLink size={14} /> {openLabel}
             </Link>
           </>
@@ -469,7 +479,7 @@ export default function UnifiedCalendarView() {
             <button type="button" className="kit-btn" onClick={refetch} disabled={loading} aria-label="Refresh calendar">
               <RefreshCw size={14} className={loading ? 'kit-spin' : undefined} /> Refresh
             </button>
-            {(access?.canManagePeople || (access?.teamIds.size ?? 0) > 0) && (
+            {(access && hasDepartment(access, 'events')) && (
               <Link href="/admin/edit-event" className="kit-btn kit-btn--primary">
                 <Plus size={14} /> New event
               </Link>

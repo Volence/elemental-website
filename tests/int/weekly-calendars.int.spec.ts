@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   weekBounds,
+  calendarDateKeys,
   nextWeekBounds,
   shouldReleaseNextWeek,
   shouldAnnounceCalendar,
@@ -99,4 +100,60 @@ describe('shouldAnnounceCalendar', () => {
     expect(shouldAnnounceCalendar({ ...calendar, scheduleType: 'poll' }, team, '2026-09-04')).toBe(false)
     expect(shouldAnnounceCalendar({ ...calendar, createdVia: 'admin-panel' }, team, '2026-09-04')).toBe(false)
   })
+})
+
+it('keeps all seven schedule labels across DST and month boundaries', () => {
+  expect(calendarDateKeys('2026-10-26T00:00:00Z', '2026-11-01T00:00:00Z')).toEqual([
+    '2026-10-26', '2026-10-27', '2026-10-28', '2026-10-29', '2026-10-30', '2026-10-31', '2026-11-01',
+  ])
+  expect(calendarDateKeys('2026-03-06T00:00:00Z', '2026-03-10T00:00:00Z')).toEqual([
+    '2026-03-06', '2026-03-07', '2026-03-08', '2026-03-09', '2026-03-10',
+  ])
+  expect(weekBounds(dateFromKey('2026-11-01')).mondayStr).toBe('2026-10-26')
+})
+
+it('preserves existing slots once a vote or lineup depends on their times', async () => {
+  const { maintainTeamCalendars } = await import('@/utilities/weeklyCalendars')
+  const slots = [{ startTime: '19:00', endTime: '21:00', label: 'Custom' }]
+  const team = { id: 3, scheduleBlocks: [{ startTime: '20:00', endTime: '22:00', label: 'Standard' }] }
+  for (const progress of [{ responses: [{ discordId: 'a' }] }, { schedule: { days: [{}] } }, {}]) {
+    const docs = [{ id: 1, timeSlots: slots, ...progress }]
+    let reads = 0
+    const payload = { find: async () => ({ docs: reads++ === 0 ? [] : docs }), update: async () => ({}) }
+    const { current } = await maintainTeamCalendars(payload as any, team, {
+      canWrite: true, now: new Date(2026, 11, 13), releaseNextWeek: false,
+    })
+    expect(current.timeSlots[0].startTime).toBe(Object.keys(progress).length ? '19:00' : '20:00')
+  }
+})
+
+it('opens just one calendar per week when the release service and visitors arrive together', async () => {
+  const { maintainTeamCalendars } = await import('@/utilities/weeklyCalendars')
+  const docs: any[] = []
+  const payload = {
+    find: async ({ where }: any) => {
+      const start = where.and.find((clause: any) => clause['dateRange.end'])['dateRange.end'].greater_than_equal
+      return { docs: docs.filter(doc => doc.dateRange.start === start) }
+    },
+    create: async ({ data }: any) => {
+      await Promise.resolve()
+      docs.push(data)
+      return data
+    },
+  }
+  const results = await Promise.all(Array.from({ length: 6 }, () => maintainTeamCalendars(payload as any, { id: 42 }, {
+    canWrite: true, now: new Date(2026, 11, 13), releaseNextWeek: true,
+  })))
+  expect(docs).toHaveLength(2)
+  expect(results.flatMap(r => r.created)).toHaveLength(2)
+  expect(results.every(r => r.current === docs[0] && r.next === docs[1])).toBe(true)
+})
+
+it('uses the calendar wall time for Discord timestamps across midnight and DST', async () => {
+  const { slotTimestamp } = await import('@/lib/availability/slot-time')
+  const utc = (time: string) => Date.parse(time) / 1000
+  expect(slotTimestamp('2026-12-14', '20:30', 'America/New_York')).toBe(utc('2026-12-15T01:30Z'))
+  expect(slotTimestamp('2026-03-08', '03:30', 'America/New_York')).toBe(utc('2026-03-08T07:30Z'))
+  expect(slotTimestamp('2026-03-08', '02:30', 'America/New_York')).toBeNull()
+  expect(slotTimestamp('2026-12-14', '06:00', 'Asia/Tokyo')).toBe(utc('2026-12-13T21:00Z'))
 })

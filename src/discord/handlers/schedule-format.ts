@@ -59,7 +59,7 @@ const ACTIVITY_LABELS: Record<string, string> = {
 }
 
 export function getBlockActivity(block: TimeBlock): string {
-  if (block.activity && block.activity !== 'free') return block.activity
+  if (block.activity) return block.activity
   if (block.scrim?.isScrim || block.scrim?.opponent || block.scrim?.opponentTeamId) return 'scrim'
   return 'free'
 }
@@ -86,6 +86,21 @@ export function withoutTrialCoveredSlots<T extends PlayerSlot>(slots: T[]): T[] 
   })
 }
 
+export function lineupCoverage<T extends PlayerSlot>(slots: T[]) {
+  // Sub and Coach rows are optional: they print only when filled and never
+  // count against "Roster confirmed". A "Ringer Needed" placeholder is an open
+  // seat, not a filled one.
+  const isOptionalRole = (s: PlayerSlot) => s.role === 'Sub' || s.role === 'Coach'
+  const isFilled = (s: PlayerSlot) =>
+    getPlayerIds(s).length > 0 || (!!s.isRinger && !!s.ringerName && s.ringerName !== 'Ringer Needed')
+  const mainSlots = withoutTrialCoveredSlots(slots).filter(s => !s.isTrial && (!isOptionalRole(s) || isFilled(s)))
+  const trialSlots = slots.filter(s => s.isTrial && getPlayerIds(s).length > 0)
+  const coreSlots = [...mainSlots, ...trialSlots].filter(s => !isOptionalRole(s))
+  const filledSlots = coreSlots.filter(isFilled)
+  const totalSlots = coreSlots.length
+  return { mainSlots, trialSlots, filledSlots, totalSlots }
+}
+
 function formatBlock(day: DaySchedule, block: TimeBlock, index: number, blockCount: number, playerMap: Map<string, string>): string {
   const activity = getBlockActivity(block)
   const isScrimLike = activity === 'scrim' || activity === 'match' || activity === 'warmup'
@@ -105,17 +120,7 @@ function formatBlock(day: DaySchedule, block: TimeBlock, index: number, blockCou
     text += `${ACTIVITY_LABELS[activity] || activity}\n\n`
   }
 
-  // Sub and Coach rows are optional: they print only when filled and never
-  // count against "Roster confirmed". A "Ringer Needed" placeholder is an open
-  // seat, not a filled one.
-  const isOptionalRole = (s: PlayerSlot) => s.role === 'Sub' || s.role === 'Coach'
-  const isFilled = (s: PlayerSlot) =>
-    getPlayerIds(s).length > 0 || (!!s.isRinger && !!s.ringerName && s.ringerName !== 'Ringer Needed')
-  const mainSlots = withoutTrialCoveredSlots(block.slots).filter(s => !s.isTrial && (!isOptionalRole(s) || isFilled(s)))
-  const trialSlots = block.slots.filter(s => s.isTrial)
-  const coreSlots = mainSlots.filter(s => !isOptionalRole(s))
-  const filledSlots = coreSlots.filter(isFilled)
-  const totalSlots = coreSlots.length
+  const { mainSlots, trialSlots, filledSlots, totalSlots } = lineupCoverage(block.slots)
   const maxRoleLen = Math.max(...mainSlots.map(s => (s.role || 'Role').length), 10)
 
   for (const slot of mainSlots) {
@@ -129,10 +134,9 @@ function formatBlock(day: DaySchedule, block: TimeBlock, index: number, blockCou
     text += `${(slot.role || 'Role').padEnd(maxRoleLen)}  ${playerName}\n`
   }
 
-  const filledTrials = trialSlots.filter(s => getPlayerIds(s).length > 0)
-  if (filledTrials.length > 0) {
+  if (trialSlots.length > 0) {
     text += `\n--- Trials ---\n`
-    for (const slot of filledTrials) {
+    for (const slot of trialSlots) {
       const playerName = getPlayerIds(slot).map(id => playerMap.get(id) || '?').join(', ')
       text += `${(slot.role || 'Role').padEnd(maxRoleLen)}  ${playerName}\n`
     }

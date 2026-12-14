@@ -16,7 +16,7 @@ const DashboardRoute: React.FC<AdminViewServerProps> = ({ initPageResult }) => {
     <div className="elmt-dashboard">
       <LinkDiscordBanner />
       <SectionThemeApplicator />
-      <AdminDashboard />
+      <AdminDashboard visibleEntities={initPageResult.visibleEntities} />
     </div>
   )
 }

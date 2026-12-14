@@ -1,107 +1,71 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getPayload, type Payload } from 'payload'
-import config from '@payload-config'
-import { withKeyedLock } from '@/utilities/keyedLock'
-import { withSignup, withoutSignup, type SignupLists, type SignupRole } from '@/utilities/productionSignups'
+import { authenticateWithAccess, requireDepartment } from '@/utilities/apiAuth'
+import { SlotConflict, withProductionSlot } from '@/utilities/productionSlotWrite'
+import { relId, roleIds } from '@/utilities/productionCoverage'
+import { withSignup, withoutSignup, type SignupRole } from '@/utilities/productionSignups'
 
-/**
- * Staff signups. A signup is for a whole time slot, so the Staff Signups page sends every match
- * id at that time in one request (`matchIds`); a lone `matchId` still works.
- *
- * The matches are written one after another, each as a fresh read and write under its match
- * lock. The page used to fire one request per match all at once, and those saves - each one
- * rewriting the match's whole production workflow - raced other people's signups for the same
- * slot: some were lost, some doubled, and some failed on a duplicate caster row.
- */
+const signupRoles: SignupRole[] = ['observer', 'producer', 'caster']
 
 function matchIdsFrom(body: any): number[] {
   const raw: unknown[] = Array.isArray(body?.matchIds) ? body.matchIds : body?.matchId != null ? [body.matchId] : []
-  return [...new Set(raw.map(Number).filter((n) => Number.isInteger(n) && n > 0))]
+  if (raw.some(value => !['string', 'number'].includes(typeof value) || !Number.isSafeInteger(Number(value)) || Number(value) < 1)) return []
+  return [...new Set(raw.map(Number))]
 }
 
-async function updateSignups(payload: Payload, matchId: number, change: (pw: any) => SignupLists): Promise<void> {
-  await withKeyedLock(`match:${matchId}`, async () => {
-    const match = await payload.findByID({ collection: 'matches', id: matchId, depth: 0 })
-    const pw = (match as any).productionWorkflow || {}
-    await payload.update({
-      collection: 'matches',
-      id: matchId,
-      data: { productionWorkflow: { ...pw, ...change(pw) } },
+async function changeAvailability(request: NextRequest, removing: boolean) {
+  try {
+    const auth = await authenticateWithAccess()
+    if (!auth.success) return auth.response
+    const { payload, user, access } = auth.data
+    const denied = requireDepartment(access, 'production')
+    if (denied) return denied
+
+    const body = await request.json().catch(() => null)
+    const ids = matchIdsFrom(body)
+    const roles = body?.roles
+    const selected = signupRoles.map(key => roles?.[key])
+    if (!ids.length || (removing ? !signupRoles.includes(body.role) :
+      !selected.includes(true) || selected.some(v => v !== undefined && typeof v !== 'boolean') ||
+      (roles?.casterStyle != null && !['', 'play-by-play', 'color', 'both'].includes(roles.casterStyle)))) {
+      return NextResponse.json({ error: 'Choose a time slot and valid roles.' }, { status: 400 })
+    }
+
+    const userId = Number(user.id)
+    const removed: SignupRole[] = removing ? [body.role] : body.replaceRoles === true
+      ? signupRoles.filter(role => !roles[role]) : []
+    await withProductionSlot(payload, ids, body.slotTime, async (matches, req) => {
+      for (const match of matches) {
+        const pw = match.productionWorkflow || {}
+        const assignedCaster = pw.assignedCasters?.find(c => relId(c.user) === userId)
+        if ((removed.includes('observer') && roleIds(pw.assignedObservers).includes(userId)) ||
+          (removed.includes('producer') && [...roleIds(pw.assignedProducers), ...roleIds(pw.assignedDirectors)].includes(userId)) ||
+          (assignedCaster && (removed.includes('caster') || (!removing && roles.caster &&
+            (roles.casterStyle || null) !== (pw.casterSignups?.find(c => relId(c.user) === userId)?.style || null))))) {
+          throw new SlotConflict('A lead has assigned you to this role. Ask them to unassign you before changing it.')
+        }
+      }
+
+      for (const match of matches) {
+        const pw = match.productionWorkflow || {}
+        let signup = withSignup(pw, userId, removing ? {} : roles)
+        for (const role of removed) signup = withoutSignup(signup, userId, role)
+        const casterSignups = signup.casterSignups.map(({ style, ...row }) => ({
+          ...row,
+          style: style === 'color' || style === 'play-by-play' || style === 'both' ? style : null,
+        } as const))
+        await payload.update({
+          collection: 'matches', id: match.id, req, depth: 0,
+          data: { productionWorkflow: { ...pw, ...signup, casterSignups } },
+        })
+      }
     })
-  })
-}
-
-/** Runs the change on each match in turn; returns the ids that failed. */
-async function updateEach(
-  payload: Payload,
-  matchIds: number[],
-  change: (pw: any) => SignupLists,
-  label: string,
-): Promise<number[]> {
-  const failed: number[] = []
-  for (const matchId of matchIds) {
-    try {
-      await updateSignups(payload, matchId, change)
-    } catch (error) {
-      console.error(`[staff-signup] ${label} failed for match ${matchId}:`, error)
-      failed.push(matchId)
-    }
-  }
-  return failed
-}
-
-function result(failedMatchIds: number[], total: number, what: string) {
-  if (failedMatchIds.length === 0) return NextResponse.json({ success: true })
-  return NextResponse.json(
-    { error: `Failed to ${what} for ${failedMatchIds.length} of ${total} matches`, failedMatchIds },
-    { status: 500 },
-  )
-}
-
-export async function POST(req: NextRequest) {
-  try {
-    const payload = await getPayload({ config })
-    const { user } = await payload.auth({ headers: req.headers })
-    if (!user) {
-      return NextResponse.json({ error: 'Not authenticated' }, { status: 401 })
-    }
-
-    const body = await req.json()
-    const matchIds = matchIdsFrom(body)
-    const roles = body?.roles // { observer, producer, caster, casterStyle? }
-    if (matchIds.length === 0 || !roles) {
-      return NextResponse.json({ error: 'Missing matchIds or roles' }, { status: 400 })
-    }
-
-    const userId = Number(user.id)
-    const failed = await updateEach(payload, matchIds, (pw) => withSignup(pw, userId, roles), 'signup')
-    return result(failed, matchIds.length, 'sign up')
+    return NextResponse.json({ success: true })
   } catch (error) {
-    console.error('Error signing up for match:', error)
-    return NextResponse.json({ error: 'Failed to sign up' }, { status: 500 })
+    if (error instanceof SlotConflict) return NextResponse.json({ error: error.message }, { status: 409 })
+    console.error('[staff-signup] Failed to save time slot', error)
+    return NextResponse.json({ error: 'Could not save availability. Please try again.' }, { status: 500 })
   }
 }
 
-export async function DELETE(req: NextRequest) {
-  try {
-    const payload = await getPayload({ config })
-    const { user } = await payload.auth({ headers: req.headers })
-    if (!user) {
-      return NextResponse.json({ error: 'Not authenticated' }, { status: 401 })
-    }
-
-    const body = await req.json()
-    const matchIds = matchIdsFrom(body)
-    const role = body?.role as SignupRole | undefined
-    if (matchIds.length === 0 || (role !== 'observer' && role !== 'producer' && role !== 'caster')) {
-      return NextResponse.json({ error: 'Missing matchIds or role' }, { status: 400 })
-    }
-
-    const userId = Number(user.id)
-    const failed = await updateEach(payload, matchIds, (pw) => withoutSignup(pw, userId, role), 'removal')
-    return result(failed, matchIds.length, 'remove signup')
-  } catch (error) {
-    console.error('Error removing signup:', error)
-    return NextResponse.json({ error: 'Failed to remove signup' }, { status: 500 })
-  }
-}
+export const POST = (req: NextRequest) => changeAvailability(req, false)
+export const DELETE = (req: NextRequest) => changeAvailability(req, true)

@@ -1,3 +1,4 @@
+import { Prisma } from '../../../../generated/prisma/client'
 import type { ChatInputCommandInteraction } from 'discord.js'
 import { getPayload } from 'payload'
 import configPromise from '@payload-config'
@@ -17,8 +18,8 @@ export async function handlePugReport(interaction: ChatInputCommandInteraction):
     limit: 1,
   })
 
-  if (users.docs.length === 0) {
-    await interaction.editReply('❌ No account linked to your Discord.')
+  if (!users.docs[0] || users.docs[0].isInactive || users.docs[0].mergedInto) {
+    await interaction.editReply('❌ No active account linked to your Discord.')
     return
   }
 
@@ -28,7 +29,7 @@ export async function handlePugReport(interaction: ChatInputCommandInteraction):
     where: {
       userId,
       isCaptain: true,
-      lobby: { status: 'IN_PROGRESS' },
+      lobby: { status: { in: ['IN_PROGRESS', 'REPORTING'] }, pendingResult: { equals: Prisma.AnyNull } },
     },
     include: { lobby: true },
   })

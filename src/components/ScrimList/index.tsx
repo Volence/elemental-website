@@ -1,6 +1,11 @@
 'use client'
 
+import { formatScrimDate } from '@/components/ScrimShared/date'
+
 import React, { useState, useEffect, useCallback, useRef } from 'react'
+import Link from 'next/link'
+import { useStats } from '@/components/ScrimShared/useStats'
+import { requestDelete } from '@/utilities/requestDelete'
 import { DialogA11y } from '@/admin-kit'
 import { Search, Trash2, ChevronRight, Edit3, Users, X, BarChart3 } from 'lucide-react'
 import ScrimAnalyticsTabs from '@/components/ScrimAnalyticsTabs'
@@ -24,6 +29,8 @@ interface Scrim {
   date: string
   createdAt: string
   creatorEmail: string
+  canDelete: boolean
+  canRename: boolean
   teamName: string | null
   teamName2: string | null
   payloadTeamId: number | null
@@ -53,24 +60,36 @@ const RESULT_INFO: Record<string, { cls: string; label: string }> = {
 const teamKeyOf = (t: TeamSummary) =>
   t.teamId != null ? `t${t.teamId}` : t.externalTeamName ? `x${t.externalTeamName}` : 'other'
 
-/** URL for the scrims of a team row (org team or external team). */
-const teamScrimsUrl = (t: TeamSummary) =>
-  t.teamId != null
-    ? `/api/scrims?teamId=${t.teamId}&limit=10`
-    : `/api/scrims?externalTeam=${encodeURIComponent(t.externalTeamName ?? '')}&limit=10`
+type ScrimPage = { scrims: Scrim[]; pagination: { total: number; totalPages: number } }
 
-// Apply an opponent rename to a scrim (mirrors the server-side override).
-const applyOpponentRename = (s: Scrim, name: string): Scrim => ({
-  ...s,
-  opponentName: name.trim() || null,
-  maps: s.maps.map((m) => ({ ...m, opponent: name.trim() || m.opponent })),
-})
-
-const toEntries = (scrims: Scrim[], teamId: number): ScrimEntry[] =>
-  scrims.map((s) => ({
-    scrim: s,
-    viewingAsTeam2: s.payloadTeamId2 === teamId && s.payloadTeamId !== teamId,
-  }))
+function TeamScrims({ team, renderCard }: {
+  team: TeamSummary
+  renderCard: (scrim: Scrim, viewingAsTeam2: boolean) => React.ReactNode
+}) {
+  const [page, setPage] = useState(1)
+  const params = new URLSearchParams({ page: String(page), limit: '10' })
+  if (team.teamId != null) params.set('teamId', String(team.teamId))
+  else if (team.externalTeamName) params.set('externalTeam', team.externalTeamName)
+  const { loading, error, data, retry } = useStats<ScrimPage>(`/api/scrims?${params}`)
+  if (loading) return <div className="scrim-loading">Loading scrims…</div>
+  if (error || !data) return <p role="alert">{error} <button className="kit-btn" onClick={retry}>Retry</button></p>
+  const pages = data.pagination.totalPages
+  return (
+    <>
+      <div className="scrim-team-group__scrims">
+        {data.scrims.map(s => renderCard(s, s.payloadTeamId2 === team.teamId && team.teamId != null))}
+        {!data.scrims.length && <p>No scrims</p>}
+      </div>
+      {(pages > 1 || page > 1) && (
+        <nav className="kit-pagination" aria-label={`${team.name} scrims`}>
+          <button className="kit-btn" disabled={page === 1} onClick={() => setPage(page - 1)}>Previous</button>
+          <span>Page {page} of {pages}</span>
+          <button className="kit-btn" disabled={page >= pages} onClick={() => setPage(page + 1)}>Next</button>
+        </nav>
+      )}
+    </>
+  )
+}
 
 /**
  * Admin view - list of uploaded scrims.
@@ -82,20 +101,25 @@ export default function ScrimListView() {
   const { access: scrimListAccess } = useAccess()
   const canUpload = canUploadScrims(scrimListAccess)
   // Browse mode: collapsed team rows + lazily-loaded scrims per team.
-  const [teams, setTeams] = useState<TeamSummary[]>([])
   const [expandedTeams, setExpandedTeams] = useState<Set<string>>(new Set())
-  const [teamScrims, setTeamScrims] = useState<Record<string, ScrimEntry[]>>({})
-  const [loadingTeamKeys, setLoadingTeamKeys] = useState<Set<string>>(new Set())
+  const [searchText, setSearchText] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(searchText.trim()), 300)
+    return () => clearTimeout(timer)
+  }, [searchText])
 
-  // Search mode: flat list of matching scrims.
-  const [scrims, setScrims] = useState<Scrim[]>([])
-
-  const [total, setTotal] = useState(0)
-  const [loading, setLoading] = useState(true)
+  const isSearching = !!debouncedSearch
+  const { data, error, loading, retry } = useStats<ScrimPage | { teams: TeamSummary[]; total: number }>(
+    isSearching ? `/api/scrims?${new URLSearchParams({ limit: 'all', search: debouncedSearch })}` : '/api/scrim-teams',
+  )
+  const teams = data && 'teams' in data ? data.teams : []
+  const scrims = data && 'scrims' in data ? data.scrims : []
+  const total = data && 'teams' in data ? data.total : data?.pagination.total ?? 0
   const [expandedId, setExpandedId] = useState<number | null>(null)
   const [deleting, setDeleting] = useState<number | null>(null)
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null)
-  const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
 
   // Opponent rename state
   const [editingOpponentScrimId, setEditingOpponentScrimId] = useState<number | null>(null)
@@ -132,34 +156,25 @@ export default function ScrimListView() {
   const saveOpponentName = useCallback(async (scrimId: number, name: string) => {
     setSavingOpponent(true)
     try {
-      await fetch('/api/scrim-rename', {
+      setActionError(null)
+      const res = await fetch('/api/scrim-rename', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ scrimId, opponentName: name }),
       })
-      // Update local state in both views
-      setScrims((prev) => prev.map((s) => (s.id === scrimId ? applyOpponentRename(s, name) : s)))
-      setTeamScrims((prev) => {
-        let changed = false
-        const next: Record<string, ScrimEntry[]> = {}
-        for (const [k, entries] of Object.entries(prev)) {
-          next[k] = entries.map((e) => {
-            if (e.scrim.id === scrimId) {
-              changed = true
-              return { ...e, scrim: applyOpponentRename(e.scrim, name) }
-            }
-            return e
-          })
-        }
-        return changed ? next : prev
-      })
-    } catch {
-      // silently fail
+      if (!res.ok) {
+        const body = await res.json().catch(() => null)
+        throw new Error(body?.error ?? body?.message ?? 'Could not rename opponent.')
+      }
+      setEditingOpponentScrimId(null)
+      retry()
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Could not rename opponent.')
+    } finally {
+      setSavingOpponent(false)
+      setShowSuggestions(false)
     }
-    setSavingOpponent(false)
-    setEditingOpponentScrimId(null)
-    setShowSuggestions(false)
-  }, [])
+  }, [retry])
 
   // Start editing opponent
   const startEditingOpponent = useCallback((scrim: Scrim) => {
@@ -187,117 +202,18 @@ export default function ScrimListView() {
     return () => document.removeEventListener('mousedown', handleClick)
   }, [])
 
-  // Search & filter state
-  const [searchText, setSearchText] = useState('')
-  const [debouncedSearch, setDebouncedSearch] = useState('')
-  const searchTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  // Debounce search input
-  useEffect(() => {
-    if (searchTimeout.current) clearTimeout(searchTimeout.current)
-    searchTimeout.current = setTimeout(() => {
-      setDebouncedSearch(searchText)
-    }, 300)
-    return () => { if (searchTimeout.current) clearTimeout(searchTimeout.current) }
-  }, [searchText])
-
-  const isSearching = debouncedSearch.length > 0
-
-  const fetchData = useCallback(async () => {
-    setLoading(true)
-    try {
-      if (debouncedSearch) {
-        // Search mode: pull every matching scrim so teams group across the set.
-        const params = new URLSearchParams({ limit: 'all', search: debouncedSearch })
-        const res = await fetch(`/api/scrims?${params}`)
-        const data = await res.json()
-        setScrims(data.scrims)
-        setTotal(data.pagination.total)
-      } else {
-        // Browse mode: collapsed team rows, scrims loaded on expand.
-        const res = await fetch('/api/scrim-teams')
-        const data = await res.json()
-        setTeams(data.teams)
-        setTotal(data.total)
-        setExpandedTeams(new Set())
-        setTeamScrims({})
-      }
-    } catch {
-      setScrims([])
-      setTeams([])
-    }
-    setLoading(false)
-  }, [debouncedSearch])
-
-  useEffect(() => {
-    fetchData()
-  }, [fetchData])
-
-  // Lazily fetch a team's most recent scrims on first expand.
-  const loadTeam = useCallback(async (t: TeamSummary) => {
-    if (t.teamId == null && !t.externalTeamName) return
+  const toggleTeam = (t: TeamSummary) => {
     const key = teamKeyOf(t)
-    const teamId = t.teamId ?? -1
-    setLoadingTeamKeys((prev) => new Set(prev).add(key))
-    try {
-      const res = await fetch(teamScrimsUrl(t))
-      const data = await res.json()
-      setTeamScrims((prev) => ({ ...prev, [key]: toEntries(data.scrims as Scrim[], teamId) }))
-    } catch {
-      setTeamScrims((prev) => ({ ...prev, [key]: [] }))
-    } finally {
-      setLoadingTeamKeys((prev) => {
-        const n = new Set(prev)
-        n.delete(key)
-        return n
-      })
-    }
-  }, [])
-
-  const toggleTeam = useCallback((t: TeamSummary) => {
-    const key = teamKeyOf(t)
-    const wasOpen = expandedTeams.has(key)
-    setExpandedTeams((prev) => {
+    setExpandedTeams(prev => {
       const next = new Set(prev)
       if (next.has(key)) next.delete(key)
       else next.add(key)
       return next
     })
-    if (!wasOpen && !teamScrims[key] && (t.teamId != null || t.externalTeamName)) {
-      loadTeam(t)
-    }
-  }, [expandedTeams, teamScrims, loadTeam])
-
-  // After a delete, refresh the active view (keeping any expanded teams open).
-  const refreshBrowse = useCallback(async () => {
-    try {
-      const res = await fetch('/api/scrim-teams')
-      const data = await res.json()
-      const newTeams: TeamSummary[] = data.teams
-      setTeams(newTeams)
-      setTotal(data.total)
-      const validKeys = new Set(newTeams.map(teamKeyOf))
-      const keptExpanded = [...expandedTeams].filter((k) => validKeys.has(k))
-      setExpandedTeams(new Set(keptExpanded))
-      const cache: Record<string, ScrimEntry[]> = {}
-      await Promise.all(
-        keptExpanded.map(async (key) => {
-          const t = newTeams.find((tt) => teamKeyOf(tt) === key)
-          if (t && (t.teamId != null || t.externalTeamName)) {
-            const r = await fetch(teamScrimsUrl(t))
-            const d = await r.json()
-            cache[key] = toEntries(d.scrims as Scrim[], t.teamId ?? -1)
-          }
-        }),
-      )
-      setTeamScrims(cache)
-    } catch {
-      // ignore
-    }
-  }, [expandedTeams])
+  }
 
   const handleDelete = (scrimId: number) => {
-    setDeleteError(null)
+    setActionError(null)
     setConfirmDeleteId(scrimId)
   }
 
@@ -306,30 +222,10 @@ export default function ScrimListView() {
     const id = confirmDeleteId
     setDeleting(id)
     setConfirmDeleteId(null)
-    try {
-      await fetch(`/api/scrims?id=${id}`, { method: 'DELETE' })
-      if (isSearching) await fetchData()
-      else await refreshBrowse()
-    } catch {
-      setDeleteError('Failed to delete scrim. Please try again.')
-    }
+    const message = await requestDelete(`/api/scrims?id=${id}`)
+    if (message) setActionError(message)
+    else retry()
     setDeleting(null)
-  }
-
-  const formatDate = (iso: string) => {
-    const d = new Date(iso)
-    return d.toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit',
-    })
-  }
-
-  const formatDateShort = (iso: string) => {
-    const d = new Date(iso)
-    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
   }
 
   // A single scrim card (header row + expandable map list). Shared by both views.
@@ -380,7 +276,7 @@ export default function ScrimListView() {
             />
             <div>
               <div className="scrim-card__title">
-                {scrim.name}{' '}
+                <button type="button" className="scrim-card__toggle" aria-expanded={isExpanded}>{scrim.name}</button>{' '}
                 <a
                   href={`/admin/scrim?scrimId=${scrim.id}`}
                   onClick={(e) => e.stopPropagation()}
@@ -390,7 +286,7 @@ export default function ScrimListView() {
                 </a>
               </div>
               <div className="scrim-card__meta">
-                <span>{formatDate(scrim.date)}</span>
+                <span>{formatScrimDate(scrim.date, true)}</span>
                 <span className="scrim-dot" />
                 <span className="scrim-card__maps-count">
                   {scrim.mapCount} map{scrim.mapCount !== 1 ? 's' : ''}
@@ -408,14 +304,14 @@ export default function ScrimListView() {
             <span className="scrim-card__creator">
               {scrim.creatorEmail.split('@')[0]}
             </span>
-            <button
+            {scrim.canDelete && <button
               onClick={(e) => { e.stopPropagation(); handleDelete(scrim.id) }}
               disabled={deleting === scrim.id}
               className="scrim-card__delete-btn"
               title="Delete scrim"
             >
               <Trash2 size={14} />
-            </button>
+            </button>}
           </div>
         </div>
 
@@ -442,10 +338,13 @@ export default function ScrimListView() {
                         setShowSuggestions(false)
                       }
                     }}
+                    aria-label="Opponent name"
                     placeholder="Type opponent name..."
                     disabled={savingOpponent}
                     className="scrim-opponent-edit__input"
                   />
+                  <button className="kit-btn" disabled={savingOpponent} onClick={() => saveOpponentName(scrim.id, opponentInput)}>Save</button>
+                  <button className="kit-btn" disabled={savingOpponent} onClick={() => setEditingOpponentScrimId(null)}>Cancel</button>
                   {showSuggestions && opponentSuggestions.length > 0 && (
                     <div ref={suggestionsRef} className="scrim-opponent-edit__suggestions">
                       {opponentSuggestions.map((name) => (
@@ -471,13 +370,13 @@ export default function ScrimListView() {
                       <span className="scrim-expanded-meta__label" style={{ marginLeft: '6px' }}>✓ renamed</span>
                     )}
                   </span>
-                  <button
+                  {scrim.canRename && <button
                     onClick={(e) => { e.stopPropagation(); startEditingOpponent(scrim) }}
                     title="Rename opponent"
                     className="scrim-opponent-edit__cancel-btn"
                   >
                     <Edit3 size={12} />
-                  </button>
+                  </button>}
                 </>
               )}
             </div>
@@ -511,7 +410,7 @@ export default function ScrimListView() {
                   return (
                     <a
                       key={map.id}
-                      href={map.mapDataId ? `/admin/scrim-map?mapId=${map.mapDataId}` : '#'}
+                      href={map.mapDataId ? `/admin/scrim-map?mapId=${map.mapDataId}` : undefined}
                       className="scrim-map-row"
                     >
                       <div className="scrim-map-row__info">
@@ -607,8 +506,6 @@ export default function ScrimListView() {
     teams.map((t) => {
       const key = teamKeyOf(t)
       const isOpen = expandedTeams.has(key)
-      const isLoadingTeam = loadingTeamKeys.has(key)
-      const entries = teamScrims[key]
       return (
         <div key={key} className={`scrim-team-row ${isOpen ? 'scrim-team-row--open' : ''}`}>
           <div
@@ -620,9 +517,9 @@ export default function ScrimListView() {
               size={14}
               className={`scrim-team-row__chevron ${isOpen ? 'scrim-team-row__chevron--open' : ''}`}
             />
-            <span className="scrim-team-row__name">{t.name}</span>
+            <button type="button" className="scrim-team-row__name" aria-expanded={isOpen}>{t.name}</button>
             <span className="scrim-team-row__meta">
-              <span className="scrim-team-row__last">Last {formatDateShort(t.lastPlayed)}</span>
+              <span className="scrim-team-row__last">Last {formatScrimDate(t.lastPlayed)}</span>
               <span className="scrim-dot" />
               <span className="scrim-team-row__count">
                 {t.count} scrim{t.count !== 1 ? 's' : ''}
@@ -640,24 +537,7 @@ export default function ScrimListView() {
           </div>
           {isOpen && (
             <div className="scrim-team-row__body">
-              {isLoadingTeam ? (
-                <div className="scrim-loading">Loading scrims…</div>
-              ) : entries && entries.length > 0 ? (
-                <>
-                  <div className="scrim-team-group__scrims">
-                    {entries.map(({ scrim, viewingAsTeam2 }) => renderScrimCard(scrim, viewingAsTeam2))}
-                  </div>
-                  {t.teamId != null && t.count > entries.length && (
-                    <a href={`/admin/scrim-team?teamId=${t.teamId}`} className="scrim-team-row__more">
-                      View all {t.count} scrims →
-                    </a>
-                  )}
-                </>
-              ) : (
-                <p className="scrim-expanded-meta__label" style={{ padding: '12px', textAlign: 'center' }}>
-                  No scrims
-                </p>
-              )}
+              <TeamScrims team={t} renderCard={renderScrimCard} />
             </div>
           )}
         </div>
@@ -669,7 +549,7 @@ export default function ScrimListView() {
   return (
     <>
     <ScrimAnalyticsTabs activeTab="scrims" />
-    <div className="scrim-page">
+    <div className="scrim-page scrim-browser">
       <div className="scrim-page__container">
         <ScrimBreadcrumbs items={[{ label: 'Scrim Analytics', href: '/admin/scrim-dashboard' }, { label: 'Scrims' }]} />
         {/* Header */}
@@ -681,9 +561,9 @@ export default function ScrimListView() {
             </p>
           </div>
           {canUpload && (
-            <a href="/admin/scrim-upload" className="scrim-upload-btn">
+            <Link href="/admin/scrim-upload" className="scrim-upload-btn">
               + Upload Scrim
-            </a>
+            </Link>
           )}
         </div>
 
@@ -695,6 +575,7 @@ export default function ScrimListView() {
               type="text"
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
+              aria-label="Search scrims"
               placeholder="Search scrims..."
               className="scrim-search__input"
             />
@@ -710,6 +591,8 @@ export default function ScrimListView() {
           <div className="scrim-loading">
             Loading scrims…
           </div>
+        ) : error ? (
+          <div role="alert">{error} <button className="kit-btn" onClick={retry}>Retry</button></div>
         ) : isEmpty ? (
           <div className="scrim-empty">
             <div className="scrim-empty__icon"><BarChart3 size={40} /></div>
@@ -761,10 +644,10 @@ export default function ScrimListView() {
       )}
 
       {/* Error toast */}
-      {deleteError && (
-        <div onClick={() => setDeleteError(null)} className="scrim-toast scrim-toast--error">
+      {actionError && (
+        <div role="alert" onClick={() => setActionError(null)} className="scrim-toast scrim-toast--error">
           <X size={14} />
-          {deleteError}
+          {actionError}
         </div>
       )}
     </div>

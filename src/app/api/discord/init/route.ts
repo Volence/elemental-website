@@ -23,7 +23,7 @@ export async function GET() {
     // Dynamic import to avoid build-time bundling
     const { ensureDiscordClient, allowDiscordRestart } = await import('@/discord/bot')
     const { registerCommands } = await import('@/discord/commands/register')
-    const { setupInteractionHandlers } = await import('@/discord/handlers/interactions')
+    const { startDiscordServices } = await import('@/discord/services/runtime')
 
     // Undo a deploy-handoff shutdown (if any) - otherwise ensureDiscordClient deliberately
     // returns null forever, since that's exactly what it's designed to do while shut down.
@@ -44,12 +44,19 @@ export async function GET() {
     }
 
     // Register commands and setup handlers
-    await registerCommands()
-    setupInteractionHandlers()
+    startDiscordServices(client, auth.data.payload)
+    const registrations = await registerCommands(auth.data.payload)
+    const failed = registrations.filter(result => !result.ok)
+    if (!registrations.length || failed.length) {
+      return NextResponse.json({
+        success: false, registrations,
+        message: 'Bot connected, but some commands could not be registered. Check Discord Server Manager.',
+      }, { status: 502 })
+    }
 
     return NextResponse.json({
       success: true,
-      message: 'Discord bot initialized successfully',
+      message: 'Discord bot initialized successfully', registrations,
     })
   } catch (error) {
     console.error('Error initializing Discord bot:', error)

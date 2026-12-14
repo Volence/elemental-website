@@ -66,6 +66,7 @@ export function AbsenceManager() {
   }
 
   const handleDelete = async (id: number) => {
+    setError(null)
     setDeleting(id)
     try {
       const res = await fetch(`/api/absences?id=${id}`, { method: 'DELETE' })
@@ -82,7 +83,7 @@ export function AbsenceManager() {
   }
 
   const formatDate = (dateStr: string) => {
-    const d = dateStr.includes('T') ? new Date(dateStr) : new Date(dateStr + 'T12:00:00')
+    const d = new Date(dateStr.slice(0, 10) + 'T12:00:00')
     return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
   }
 
@@ -110,6 +111,7 @@ export function AbsenceManager() {
             )}
           </div>
 
+          {error && <p role="alert" className="absence-mgr__error">{error}</p>}
           {showForm && (
             <div className="absence-mgr__form">
               <div className="absence-mgr__form-row">
@@ -140,7 +142,6 @@ export function AbsenceManager() {
                 maxLength={200}
                 className="absence-mgr__form-reason"
               />
-              {error && <p className="absence-mgr__error">{error}</p>}
               <div className="absence-mgr__form-actions">
                 <button className="absence-mgr__cancel-btn" onClick={() => { setShowForm(false); setError(null) }}>
                   <X size={14} /> Cancel
@@ -165,7 +166,8 @@ export function AbsenceManager() {
               <button
                 className="absence-mgr__delete-btn"
                 onClick={() => handleDelete(absence.id)}
-                disabled={deleting === absence.id}
+                disabled={deleting !== null}
+                aria-label={`Remove absence from ${formatDate(absence.startDate)} to ${formatDate(absence.endDate)}`}
               >
                 {deleting === absence.id ? <Loader2 size={14} className="absence-mgr__spinner" /> : <Trash2 size={14} />}
               </button>

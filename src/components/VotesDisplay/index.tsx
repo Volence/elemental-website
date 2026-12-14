@@ -1,5 +1,6 @@
 'use client'
 
+import { toDateKey } from '@/utilities/weeklyCalendars'
 import React, { useState, useEffect } from 'react'
 import { useField, useFormFields, useDocumentInfo } from '@payloadcms/ui'
 
@@ -71,7 +72,7 @@ function buildCalendarMatrix(
   const dateKeyToLabel = new Map<string, string>()
   const cursor2 = new Date(start)
   while (cursor2 <= end) {
-    dateKeyToLabel.set(cursor2.toISOString().split('T')[0], dateLabel(cursor2))
+    dateKeyToLabel.set(toDateKey(cursor2), dateLabel(cursor2))
     cursor2.setDate(cursor2.getDate() + 1)
   }
 
@@ -146,6 +147,8 @@ export const VotesDisplay: React.FC<{ path: string }> = ({ path }) => {
   }, [scheduleType, id, collectionSlug])
 
   // Calendar type: build per-slot matrix from calendar responses
+  if (scheduleType === 'manual') return null
+
   if (scheduleType === 'calendar') {
     if (!calendarData) return null
 

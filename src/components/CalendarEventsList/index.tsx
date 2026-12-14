@@ -7,15 +7,17 @@ import { useAccess } from '@/access/useAccess'
 import {
   AdminPage,
   AdminPageHeader,
-  AdminTable,
+  PagedAdminTable,
+  fetchAllDocs,
   Badge,
   ErrorState,
   SearchInput,
   EMPTY,
   formatDateTime,
   formatNumber,
-  useUrlParamState,
+  useListFilter,
 } from '@/admin-kit'
+import { hasDepartment } from '@/access/resolve'
 import type { AdminTableColumn, BadgeTone } from '@/admin-kit'
 import { filterEvents, type CalendarEventRow, type EventWhen } from './filters'
 
@@ -36,21 +38,18 @@ export default function CalendarEventsListView() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
-  const [search, setSearch] = useUrlParamState('q', '')
-  const [type, setType] = useUrlParamState('type', 'all')
-  const [when, setWhen] = useUrlParamState('when', 'upcoming')
-  const [region, setRegion] = useUrlParamState('region', 'all')
+  const [search, setSearch] = useListFilter('q', '')
+  const [type, setType] = useListFilter('type', 'all')
+  const [when, setWhen] = useListFilter('when', 'upcoming')
+  const [region, setRegion] = useListFilter('region', 'all')
 
-  const canCreate = access?.canManagePeople ?? false
+  const canCreate = !!access && hasDepartment(access, 'events')
 
   const load = useCallback(async () => {
     setLoading(true)
     setError(null)
     try {
-      const res = await fetch('/api/global-calendar-events?limit=400&depth=0&sort=-dateStart', { credentials: 'include' })
-      if (!res.ok) throw new Error(`Could not load events (HTTP ${res.status})`)
-      const data = await res.json()
-      setEvents(data.docs ?? [])
+      setEvents(await fetchAllDocs<CalendarEventRow>('/api/global-calendar-events?depth=0&sort=-dateStart'))
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load events')
     } finally {
@@ -88,7 +87,7 @@ export default function CalendarEventsListView() {
       header: 'Discord',
       hideOnMobile: true,
       nowrap: true,
-      render: (e) => (e.publishToDiscord ? <Badge tone="success" dot>Published</Badge> : <span className="pug-list__muted">Not posted</span>),
+      render: (e) => (e.publishToDiscord ? <Badge tone="success" dot>Enabled</Badge> : <span className="pug-list__muted">Off</span>),
     },
   ]
 
@@ -138,16 +137,16 @@ export default function CalendarEventsListView() {
       {error ? (
         <ErrorState message={error} onRetry={() => void load()} />
       ) : (
-        <AdminTable
+        <PagedAdminTable
           aria-label="Calendar events"
           columns={columns}
-          rows={visible.slice(0, PAGE_SIZE)}
+          rows={visible}
+          pageSize={PAGE_SIZE}
           rowKey={(e) => e.id}
           loading={loading}
           rowHref={(e) => `/admin/edit-event?id=${e.id}`}
           emptyTitle={events.length === 0 ? 'No events yet' : when === 'upcoming' ? 'Nothing upcoming matches' : 'No events match these filters'}
           emptyHint={events.length === 0 && canCreate ? 'Add tournaments, community nights and internal dates so they show on the org calendar.' : undefined}
-          footer={visible.length > PAGE_SIZE ? `Showing the first ${PAGE_SIZE} of ${visible.length}. Narrow the filters to see the rest.` : undefined}
         />
       )}
     </AdminPage>

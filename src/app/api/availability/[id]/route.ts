@@ -1,10 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getPayload } from 'payload'
+import { getPayload, type Payload } from 'payload'
 import configPromise from '@payload-config'
 
-import { mergeAvailabilityResponse, type AvailabilityResponseRecord } from '@/lib/availability/merge-response'
+import { calendarId, withCalendarWrite } from '@/lib/availability/calendar-write'
+import { calendarDateKeys } from '@/utilities/weeklyCalendars'
+import { hasResponded, validSelections, mergeAvailabilityResponse, type AvailabilityResponseRecord } from '@/lib/availability/merge-response'
 
 type AvailabilityResponse = AvailabilityResponseRecord
+
+async function findCalendar(payload: Payload, id: number, depth: number, req?: { transactionID: string | number }) {
+  const options = { id, depth, req, disableErrors: true } as const
+  const poll = await payload.findByID({ collection: 'discord-polls', ...options })
+  if (poll?.scheduleType === 'calendar') return { calendar: poll, collection: 'discord-polls' as const }
+  const legacy = await payload.findByID({ collection: 'availability-calendars', ...options })
+  return { calendar: legacy, collection: 'availability-calendars' as const }
+}
 
 /**
  * GET /api/availability/[id]
@@ -14,42 +24,13 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const { id } = await params
+  const id = calendarId((await params).id)
+  if (!id) return NextResponse.json({ error: 'Invalid calendar ID' }, { status: 400 })
 
   try {
     const payload = await getPayload({ config: configPromise })
 
-    // Try unified collection first
-    let calendar: any = null
-    let collectionUsed = 'discord-polls'
-    try {
-      calendar = await payload.findByID({
-        collection: 'discord-polls' as any,
-        id: parseInt(id),
-        depth: 1,
-      })
-      // Only use if it's a calendar-type schedule
-      if (calendar && (calendar as any).scheduleType !== 'calendar') {
-        calendar = null
-      }
-    } catch {
-      calendar = null
-    }
-
-    // Fallback to legacy collection
-    if (!calendar) {
-      try {
-        calendar = await payload.findByID({
-          collection: 'availability-calendars' as any,
-          id: parseInt(id),
-          depth: 1,
-        })
-        collectionUsed = 'availability-calendars'
-      } catch {
-        calendar = null
-      }
-    }
-
+    const { calendar, collection: collectionUsed } = await findCalendar(payload, id, 1)
     if (!calendar) {
       return NextResponse.json({ error: 'Calendar not found' }, { status: 404 })
     }
@@ -76,7 +57,7 @@ export async function GET(
       dateRange: calendar.dateRange,
       timeSlots: calendar.timeSlots,
       timezone: calendar.timezone,
-      responseCount: calendar.responseCount || 0,
+      responseCount: responses.filter(hasResponded).length,
       team: team ? { id: team.id, name: (team as any).name, region: (team as any).region } : null,
       userResponse: userResponse || null,
       discordUser: discordIdentity,
@@ -97,7 +78,8 @@ export async function PATCH(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const { id } = await params
+  const id = calendarId((await params).id)
+  if (!id) return NextResponse.json({ error: 'Invalid calendar ID' }, { status: 400 })
 
   // Require Discord identity
   const discordIdentity = await getDiscordIdentity(request)
@@ -106,93 +88,51 @@ export async function PATCH(
   }
 
   try {
-    const body = await request.json()
-    const { selections, notes } = body
-
-    if (!selections || typeof selections !== 'object') {
-      return NextResponse.json({ error: 'Invalid selections' }, { status: 400 })
+    const body = await request.json().catch(() => null)
+    const { selections, notes } = body || {}
+    if (notes != null && (typeof notes !== 'string' || notes.length > 500)) {
+      return NextResponse.json({ error: 'Notes must be at most 500 characters' }, { status: 400 })
     }
 
     const payload = await getPayload({ config: configPromise })
+    return await withCalendarWrite(payload, id, async req => {
+      const { calendar, collection } = await findCalendar(payload, id, 0, req)
+      if (!calendar) return NextResponse.json({ error: 'Calendar not found' }, { status: 404 })
+      if (calendar.status !== 'active' && calendar.status !== 'open') {
+        return NextResponse.json({ error: 'Calendar is closed' }, { status: 409 })
+      }
 
-    // Try unified collection first, then fallback to legacy
-    let calendar: any = null
-    let collectionUsed = 'discord-polls'
-    try {
-      calendar = await payload.findByID({
-        collection: 'discord-polls' as any,
-        id: parseInt(id),
-        depth: 0,
+      const dates = calendarDateKeys(calendar.dateRange?.start || '', calendar.dateRange?.end || '')
+      const slots = Array.isArray(calendar.timeSlots)
+        ? calendar.timeSlots.filter((s): s is { startTime: string } => !!s && typeof s === 'object' && 'startTime' in s && typeof s.startTime === 'string')
+        : []
+      if (!validSelections(selections, dates, slots)) {
+        return NextResponse.json({ error: 'Invalid availability for this week. Refresh to check the current slots.' }, { status: 400 })
+      }
+
+      const responses = [...((calendar.responses as AvailabilityResponse[] | null) || [])]
+      const index = responses.findIndex(r => r.discordId === discordIdentity.id)
+      const response = mergeAvailabilityResponse(responses[index], {
+        discordId: discordIdentity.id,
+        discordUsername: discordIdentity.global_name || discordIdentity.username,
+        discordAvatar: discordIdentity.avatar || undefined,
+        respondedAt: new Date().toISOString(),
+        selections,
+        notes: notes || undefined,
       })
-      if (calendar && (calendar as any).scheduleType !== 'calendar') {
-        calendar = null
-      }
-    } catch {
-      calendar = null
-    }
+      if (index < 0) responses.push(response)
+      else responses[index] = response
 
-    if (!calendar) {
-      try {
-        calendar = await payload.findByID({
-          collection: 'availability-calendars' as any,
-          id: parseInt(id),
-          depth: 0,
-        })
-        collectionUsed = 'availability-calendars'
-      } catch {
-        calendar = null
-      }
-    }
-
-    if (!calendar) {
-      return NextResponse.json({ error: 'Calendar not found' }, { status: 404 })
-    }
-
-    if (calendar.status === 'closed') {
-      return NextResponse.json({ error: 'Calendar is closed' }, { status: 400 })
-    }
-
-    // Get existing responses
-    const responses: AvailabilityResponse[] = (calendar.responses as AvailabilityResponse[] | null) || []
-
-    // Find and update or create the user's response
-    const existingIndex = responses.findIndex((r) => r.discordId === discordIdentity.id)
-    const newResponse: AvailabilityResponse = {
-      discordId: discordIdentity.id,
-      discordUsername: discordIdentity.global_name || discordIdentity.username,
-      discordAvatar: discordIdentity.avatar || undefined,
-      respondedAt: new Date().toISOString(),
-      selections,
-      notes: notes || undefined,
-    }
-
-    if (existingIndex >= 0) {
-      // Keep the manager-set role/status; a player re-submitting their
-      // availability must not reset what the manager configured for them.
-      responses[existingIndex] = mergeAvailabilityResponse(responses[existingIndex], newResponse)
-    } else {
-      responses.push(newResponse)
-    }
-
-    const updateData: any = {
-      responses,
-      responseCount: responses.length,
-    }
-
-    if (existingIndex >= 0) {
-      updateData.availabilityChangedAfterSchedule = true
-    }
-
-    await payload.update({
-      collection: collectionUsed as any,
-      id: parseInt(id),
-      data: updateData,
-    })
-
-    return NextResponse.json({
-      success: true,
-      responseCount: responses.length,
-    })
+      const responseCount = responses.filter(hasResponded).length
+      await payload.update({
+        collection, id, req,
+        data: {
+          responses, responseCount,
+          ...(collection === 'availability-calendars' && { availabilityChangedAfterSchedule: true }),
+        },
+      })
+      return NextResponse.json({ success: true, responseCount })
+    }, { legacy: true })
   } catch (err) {
     console.error('[Availability API] PATCH error:', err)
     return NextResponse.json({ error: 'Failed to save response' }, { status: 500 })

@@ -11,7 +11,6 @@ import { authenticateWithAccess, requireStaffManagerAccess } from '@/utilities/a
 export async function POST(request: Request) {
   try {
     // Check authentication
-    const authHeader = request.headers.get('authorization')
     const cronSecret = request.headers.get('x-cron-secret')
     
     // Allow if cron secret matches (for automated jobs)
@@ -30,7 +29,7 @@ export async function POST(request: Request) {
     
     // Aggregate results
     const summary = {
-      success: true,
+      success: results.every(r => r.success),
       syncedTeams: results.filter(r => r.success).length,
       matchesCreated: results.reduce((sum, r) => sum + (r.matchesCreated || 0), 0),
       matchesUpdated: results.reduce((sum, r) => sum + (r.matchesUpdated || 0), 0),
@@ -38,7 +37,7 @@ export async function POST(request: Request) {
     }
     
     
-    return NextResponse.json(summary)
+    return NextResponse.json(summary, { status: summary.success ? 200 : 502 })
     
   } catch (error: any) {
     console.error('[FaceIt API] Sync error:', error)

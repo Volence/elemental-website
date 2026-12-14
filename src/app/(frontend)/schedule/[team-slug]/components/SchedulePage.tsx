@@ -1,5 +1,6 @@
 'use client'
 
+import { responsesSinceBuild } from '@/lib/availability/merge-response'
 import React, { useState } from 'react'
 import { Calendar, ClipboardList, Wrench, ChevronLeft, ChevronRight, ChevronDown } from 'lucide-react'
 import { ScheduleProvider, useSchedule } from '@/components/scheduling/ScheduleContext'
@@ -37,12 +38,13 @@ function getWeekLabel(calendar: any): string {
 }
 
 function WeekSwitcher() {
-  const { data, weekView, setWeekView, buildDirty } = useSchedule()
+  const { data, weekView, setWeekView, buildDirty, availabilityDirty } = useSchedule()
   if (!data.nextWeekCalendar) return null
 
   const switchWeek = (view: WeekView) => {
     if (view === weekView) return
-    if (buildDirty && !window.confirm('You have unsaved lineup changes. Switch week and discard them?')) return
+    const unsaved = [buildDirty && 'lineup', availabilityDirty && 'availability'].filter(Boolean).join(' and ')
+    if (unsaved && !window.confirm(`You have unsaved ${unsaved} changes. Switch weeks and discard them?`)) return
     setWeekView(view)
   }
 
@@ -79,9 +81,10 @@ function diffSelections(
   prev: Record<string, Record<string, string>> | undefined,
   curr: Record<string, Record<string, string>> | undefined,
   slotLabelMap: Record<string, string>,
-): { added: string[]; removed: string[] } {
+): { added: string[]; removed: string[]; updated: string[] } {
   const added: string[] = []
   const removed: string[] = []
+  const updated: string[] = []
   const allDates = new Set([...Object.keys(prev || {}), ...Object.keys(curr || {})])
 
   for (const dateKey of allDates) {
@@ -99,22 +102,17 @@ function diffSelections(
       const wasAvail = prevStatus === 'available' || prevStatus === 'maybe'
       const isAvail = currStatus === 'available' || currStatus === 'maybe'
 
-      if (isAvail && !wasAvail) added.push(tag)
+      if (isAvail && !wasAvail) added.push(currStatus === 'maybe' ? tag + ' (maybe)' : tag)
+      if (isAvail && wasAvail && prevStatus !== currStatus) updated.push(tag + ' → ' + currStatus)
       if (wasAvail && !isAvail) removed.push(tag)
     }
   }
-  return { added, removed }
+  return { added, removed, updated }
 }
 
 function ChangesBanner({ calendar }: { calendar: any }) {
   const [expanded, setExpanded] = useState(false)
-  const lastBuilt = calendar.schedule?.lastUpdated
-  if (!lastBuilt) return null
-
-  const responses = (calendar.responses || []) as any[]
-  const changed = responses.filter(
-    (r: any) => r.respondedAt && new Date(r.respondedAt) > new Date(lastBuilt)
-  )
+  const changed = responsesSinceBuild(calendar)
   if (changed.length === 0) return null
 
   const timeSlots = (calendar.timeSlots || []) as any[]
@@ -145,7 +143,7 @@ function ChangesBanner({ calendar }: { calendar: any }) {
             const name = (r.discordUsername || 'Unknown').replace(/^@/, '')
             const prev = snapshot[r.discordId]
             const curr = r.selections || {}
-            const { added, removed } = diffSelections(prev, curr, slotLabelMap)
+            const { added, removed, updated } = diffSelections(prev, curr, slotLabelMap)
 
             const parts: React.ReactNode[] = []
             if (added.length > 0) {
@@ -162,20 +160,11 @@ function ChangesBanner({ calendar }: { calendar: any }) {
                 </span>
               )
             }
-            if (parts.length === 0 && !prev) {
-              const daySlots: string[] = []
-              for (const [dateKey, slots] of Object.entries(curr)) {
-                const dayLabel = formatDateKey(dateKey)
-                const times = Object.entries(slots as Record<string, string>)
-                  .filter(([, status]) => status === 'available' || status === 'maybe')
-                  .map(([time]) => slotLabelMap[time] || time)
-                if (times.length > 0) daySlots.push(`${dayLabel} ${times.join(', ')}`)
-              }
-              parts.push(
-                <span key="new" className="schedule-page__changes-added">
-                  {daySlots.length > 0 ? `new: ${daySlots.join(' / ')}` : 'responded (no availability)'}
-                </span>
-              )
+            if (updated.length) {
+              parts.push(<span key="updated">{updated.join(', ')}</span>)
+            }
+            if (!parts.length && !prev) {
+              parts.push(<span key="new">responded (no availability)</span>)
             }
             if (parts.length === 0) {
               parts.push(<span key="same" className="schedule-page__changes-neutral">updated (no slot changes)</span>)
@@ -235,16 +224,14 @@ function SchedulePageInner() {
       <WeekSwitcher />
 
       <div className="schedule-page__content">
-        {activeTab === 'availability' && (
-          <div className="schedule-page__tab-panel" key={`avail-${calendarKey}`}>
-            {data.authState.isManager && viewedCalendar && (
-              <ChangesBanner calendar={viewedCalendar} />
-            )}
-            <AvailabilityVoting />
-            <AvailabilityMatrix />
-            <WeekScheduleSummary />
-          </div>
-        )}
+        <div className="schedule-page__tab-panel" key={`avail-${calendarKey}`} hidden={activeTab !== 'availability'}>
+          {data.authState.isManager && viewedCalendar && (
+            <ChangesBanner calendar={viewedCalendar} />
+          )}
+          <AvailabilityVoting />
+          <AvailabilityMatrix />
+          <WeekScheduleSummary />
+        </div>
         {activeTab === 'calendar' && (
           <div className="schedule-page__tab-panel">
             <CalendarMonth />

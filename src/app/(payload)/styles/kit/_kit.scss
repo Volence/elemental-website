@@ -278,16 +278,21 @@
   max-width: 28rem;
 
   &__icon { position: absolute; left: 0.75rem; color: $admin-text-muted; pointer-events: none; }
-  &__input {
+  // Outrank the global input[type=search] padding. Icons stay in pixels
+  // while Payload reduces its root font size on phones.
+  & &__input {
     @include modern-input;
-    padding-left: 2.25rem;
-    padding-right: 2.25rem;
+    min-width: 0;
+    padding-left: calc(0.75rem + 24px);
+    padding-right: calc(0.4rem + 40px);
     appearance: none;
     &::-webkit-search-cancel-button { display: none; }
   }
   &--sm &__input { padding-top: 6px; padding-bottom: 6px; font-size: $font-size-xs; }
   &--sm &__icon { left: 0.6rem; }
-  &__clear {
+  & &__clear {
+    padding: 0;
+    min-width: 0;
     position: absolute;
     right: 0.4rem;
     display: inline-flex;

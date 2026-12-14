@@ -52,11 +52,14 @@ export async function runDailyPingCheck(): Promise<void> {
     lastSentDate: settings?.dailyPingLastSent,
     nowLocal,
   })
-  if (!due) return
+  if (!due) {
+    serviceHealth.record(DAILY_PING_SERVICE, true, settings?.dailyPingEnabled ? 'not due' : 'disabled')
+    return
+  }
   const start = Date.now()
   try {
-    await sendDailyPing(payload, nowLocal.dateKey, settings.dailyPingChannelId)
-    serviceHealth.record(DAILY_PING_SERVICE, true, 'sent', Date.now() - start)
+    const text = await sendDailyPing(payload, nowLocal.dateKey, settings.dailyPingChannelId)
+    serviceHealth.record(DAILY_PING_SERVICE, true, text ? 'sent' : 'nothing due', Date.now() - start)
   } catch (err) {
     serviceHealth.record(DAILY_PING_SERVICE, false, (err as Error).message, Date.now() - start)
     throw err

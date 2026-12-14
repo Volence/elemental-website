@@ -296,3 +296,11 @@ describe('formatScheduleChunks', () => {
     expect(chunks).toHaveLength(0)
   })
 })
+
+it('only includes availability notes for the player who wrote them and their manager', async () => {
+  const { calendarForViewer } = await import('@/lib/availability/merge-response')
+  const calendar = { responses: [{ discordId: '1', notes: 'after class' }, { discordId: '2', notes: 'out late' }] }
+  expect(calendarForViewer(calendar, false)?.responses).toEqual([{ discordId: '1' }, { discordId: '2' }])
+  expect(calendarForViewer(calendar, false, '1')?.responses).toEqual([calendar.responses[0], { discordId: '2' }])
+  expect(calendarForViewer(calendar, true)?.responses.map(r => r.notes)).toEqual(['after class', 'out late'])
+})

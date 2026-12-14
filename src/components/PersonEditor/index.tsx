@@ -82,6 +82,21 @@ type SaveStatus = 'idle' | 'saving' | 'saved' | 'error'
 // ── CSS ──
 
 export const EDITOR_CSS = `
+  .record-editor { container-type: inline-size; overflow-wrap: anywhere; }
+  .record-editor .profile-input, .record-grid > *, .record-heading > * { min-width: 0; }
+  .record-editor input[type=datetime-local] { width: 100%; max-width: 100%; box-sizing: border-box; }
+  .record-editor .toggle-switch { flex-shrink: 0; }
+  .record-heading { min-width: 0; max-width: 100%; }
+  @container (max-width: 680px) {
+    .record-grid { grid-template-columns: minmax(0, 1fr) !important; }
+    .record-editor .profile-card { padding: 14px !important; }
+    .record-editor .custom-link-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+    .record-editor .custom-link-row input { grid-column: 1; }
+    .record-editor .custom-link-row button { grid-column: 2; grid-row: 1 / 3; }
+    .record-heading { gap: 12px !important; }
+    .record-heading h1 { font-size: 21px !important; }
+  }
+
   @keyframes spin { to { transform: rotate(360deg); } }
   @keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
   .profile-input { background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; color: #e2e8f0; padding: 10px 14px; font-size: 14px; width: 100%; transition: border-color 0.2s, box-shadow 0.2s; outline: none; font-family: inherit; box-sizing: border-box; }
@@ -133,7 +148,7 @@ export const styles: Record<string, React.CSSProperties> = {
   photoPlaceholder: { width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(255,255,255,0.04)', border: '2px dashed rgba(255,255,255,0.1)', borderRadius: '50%' },
   name: { fontSize: 28, fontWeight: 700, margin: 0, color: '#e2e8f0', letterSpacing: '-0.01em' },
   nameInput: { fontSize: 24, fontWeight: 700, color: '#e2e8f0', background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)', borderRadius: 8, padding: '6px 12px', outline: 'none', letterSpacing: '-0.01em', width: '100%', maxWidth: 320 },
-  grid: { display: 'grid', gridTemplateColumns: '1.4fr 1fr', gap: 20, alignItems: 'start' },
+  grid: { display: 'grid', gridTemplateColumns: 'minmax(0, 1.4fr) minmax(0, 1fr)', gap: 20, alignItems: 'start' },
   leftColumn: { display: 'flex', flexDirection: 'column' as const, gap: 20 },
   rightColumn: { display: 'flex', flexDirection: 'column' as const, gap: 20 },
   card: { background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.06)', borderRadius: 12, padding: 20 },
@@ -164,6 +179,8 @@ export default function PersonEditor({ personId: propPersonId, isManager = false
   const [loading, setLoading] = useState(true)
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle')
   const [errorMsg, setErrorMsg] = useState('')
+  const [uploadingPhoto, setUploadingPhoto] = useState(false)
+  const [photoError, setPhotoError] = useState('')
   const [photoPreview, setPhotoPreview] = useState<string | null>(null)
 
   // Editable fields (all modes)
@@ -221,6 +238,7 @@ export default function PersonEditor({ personId: propPersonId, isManager = false
   // Fetch person data
   const fetchPerson = useCallback(async () => {
     if (!resolvedPersonId) return
+    setLoading(true)
     try {
       const [res, allTeamsRes] = await Promise.all([
         fetch(`/api/people/${resolvedPersonId}?depth=1`),
@@ -414,24 +432,26 @@ export default function PersonEditor({ personId: propPersonId, isManager = false
     const file = e.target.files?.[0]
     if (!file || !resolvedPersonId) return
 
-    const reader = new FileReader()
-    reader.onload = (ev) => setPhotoPreview(ev.target?.result as string)
-    reader.readAsDataURL(file)
-
-    const formData = new FormData()
-    formData.append('file', file)
-
+    e.target.value = ''
+    setPhotoError('')
+    setUploadingPhoto(true)
     try {
+      const formData = new FormData()
+      formData.append('file', file)
       const uploadRes = await fetch('/api/media', { method: 'POST', body: formData })
-      if (!uploadRes.ok) throw new Error('Upload failed')
-      const mediaDoc = await uploadRes.json()
-      await fetch(`/api/people/${resolvedPersonId}`, {
+      if (!uploadRes.ok) throw new Error('Photo upload failed. Check the file and try again.')
+      const { doc } = await uploadRes.json()
+      const saved = await fetch(`/api/people/${resolvedPersonId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ photo: mediaDoc.doc.id }),
+        body: JSON.stringify({ photo: doc.id }),
       })
+      if (!saved.ok) throw new Error('The photo uploaded but could not be added to the profile.')
+      setPhotoPreview(doc.url)
     } catch (err) {
-      console.error('Photo upload error:', err)
+      setPhotoError(err instanceof Error ? err.message : 'Could not update the photo.')
+    } finally {
+      setUploadingPhoto(false)
     }
   }
 
@@ -569,14 +589,14 @@ export default function PersonEditor({ personId: propPersonId, isManager = false
         <div style={styles.emptyState}>
           <AlertCircle size={48} style={{ opacity: 0.3, color: '#f87171' }} />
           <h2 style={{ margin: '16px 0 8px' }}>Profile Not Found</h2>
-          <p style={{ opacity: 0.6 }}>Unable to load profile. Please try refreshing.</p>
+          <p style={{ opacity: 0.6 }}>Unable to load this profile. <button onClick={() => void fetchPerson()}>Retry</button></p>
         </div>
       </div>
     )
   }
 
   return (
-    <div style={styles.container}>
+    <div className="record-editor" style={styles.container}>
       <style>{EDITOR_CSS}</style>
 
       {/* Back link for managers */}
@@ -588,7 +608,7 @@ export default function PersonEditor({ personId: propPersonId, isManager = false
 
       {/* Header */}
       <div style={styles.header}>
-        <div style={styles.headerLeft}>
+        <div className="record-heading" style={styles.headerLeft}>
           <div className="photo-wrapper" style={styles.photoWrapper}>
             {photoPreview ? (
               <img loading="lazy" decoding="async" src={photoPreview} alt={person.name} style={styles.photo} />
@@ -599,10 +619,11 @@ export default function PersonEditor({ personId: propPersonId, isManager = false
             )}
             {(!isManager || canEditProfileFields) && (
               <>
-                <label className="photo-overlay" htmlFor="photo-upload">
-                  <Camera size={20} color="white" />
-                </label>
-                <input id="photo-upload" type="file" accept="image/*" onChange={handlePhotoUpload} style={{ display: 'none' }} />
+                <button type="button" className="photo-overlay" aria-label="Change profile photo" disabled={uploadingPhoto}
+                  onClick={() => document.getElementById('photo-upload')?.click()}>
+                  {uploadingPhoto ? <Loader2 size={20} /> : <Camera size={20} color="white" />}
+                </button>
+                <input id="photo-upload" aria-label="Profile photo file" type="file" accept="image/*" onChange={handlePhotoUpload} style={{ display: 'none' }} />
               </>
             )}
           </div>
@@ -643,7 +664,8 @@ export default function PersonEditor({ personId: propPersonId, isManager = false
         </div>
       </div>
 
-      <div style={styles.grid}>
+      {photoError && <p role="alert" style={{ color: '#fda4af' }}>{photoError}</p>}
+      <div className="record-grid" style={styles.grid}>
         {/* Left column */}
         <div style={styles.leftColumn}>
           {/* Bio */}

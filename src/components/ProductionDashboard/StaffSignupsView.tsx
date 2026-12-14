@@ -1,6 +1,8 @@
 'use client'
 
 import React, { useState, useEffect, useRef } from 'react'
+import { ProductionWeekFilter, useProductionWeek } from './ProductionWeekFilter'
+import { slotSignups } from '@/utilities/productionSignups'
 import { DialogA11y } from '@/admin-kit'
 import { createPortal } from 'react-dom'
 import { useAuth } from '@payloadcms/ui'
@@ -62,42 +64,30 @@ const getUserId = (user: User | number | null | undefined): number | null => {
   return user.id
 }
 
-const getUserName = (user: User | number | null | undefined): string => {
-  if (!user) return 'Unknown'
-  if (typeof user === 'number') return `User #${user}`
-  return user.name || user.email || 'Unknown'
-}
-
-const getGroupRoleCounts = (group: MatchGroup) => {
-  const observers = new Set<number>()
-  const producers = new Set<number>()
-  const casters = new Set<number>()
-
-  group.matches.forEach(m => {
-    m.productionWorkflow?.observerSignups?.forEach(u => {
-      const id = getUserId(u); if (id) observers.add(id)
-    })
-    m.productionWorkflow?.producerSignups?.forEach(u => {
-      const id = getUserId(u); if (id) producers.add(id)
-    })
-    m.productionWorkflow?.casterSignups?.forEach(c => {
-      const id = getUserId(c.user); if (id) casters.add(id)
-    })
-  })
-
-  return { observers: observers.size, producers: producers.size, casters: casters.size }
+function myRoles(group: MatchGroup, id: number | null) {
+  const volunteers = slotSignups<User | number>(group.matches)
+  const caster = volunteers.casters.find(c => getUserId(c.user) === id)
+  return {
+    observer: volunteers.observers.some(p => getUserId(p) === id),
+    producer: volunteers.producers.some(p => getUserId(p) === id),
+    caster: !!caster,
+    casterStyle: caster?.style || undefined,
+  }
 }
 
 // ─── Signup Modal Component ───
 
 function SignupModal({ matchGroup, currentUserId, onClose, onSignup }: {
-  matchGroup: MatchGroup | null
+  matchGroup: MatchGroup
   currentUserId: number | null
   onClose: () => void
-  onSignup: (matchIds: number[], roles: SignupRoles) => Promise<void>
+  onSignup: (group: MatchGroup, roles: SignupRoles) => Promise<void>
 }) {
-  const [roles, setRoles] = useState<SignupRoles>({ observer: false, producer: false, caster: false })
+  const [roles, setRoles] = useState<SignupRoles>(() => myRoles(matchGroup, currentUserId))
+  const existing = myRoles(matchGroup, currentUserId)
+  const editing = existing.observer || existing.producer || existing.caster
   const [submitting, setSubmitting] = useState(false)
+  const [saveError, setSaveError] = useState('')
   // Guards the submit synchronously; the `submitting` state only disables the button after a render.
   const submittingRef = useRef(false)
   const [mounted, setMounted] = useState(false)
@@ -108,23 +98,6 @@ function SignupModal({ matchGroup, currentUserId, onClose, onSignup }: {
     return () => { document.body.style.overflow = '' }
   }, [])
 
-  useEffect(() => {
-    if (!matchGroup || !currentUserId) return
-    const anyMatch = matchGroup.matches[0]
-    const pw = anyMatch.productionWorkflow
-    if (pw) {
-      const isObserver = pw.observerSignups?.some(u => getUserId(u) === currentUserId)
-      const isProducer = pw.producerSignups?.some(u => getUserId(u) === currentUserId)
-      const casterSignup = pw.casterSignups?.find(c => getUserId(c.user) === currentUserId)
-      setRoles({
-        observer: !!isObserver,
-        producer: !!isProducer,
-        caster: !!casterSignup,
-        casterStyle: casterSignup?.style,
-      })
-    }
-  }, [matchGroup, currentUserId])
-
   if (!matchGroup || !mounted) return null
 
   const handleSubmit = async () => {
@@ -133,13 +106,16 @@ function SignupModal({ matchGroup, currentUserId, onClose, onSignup }: {
       return
     }
     if (submittingRef.current) return
+    setSaveError('')
     submittingRef.current = true
     setSubmitting(true)
     try {
-      await onSignup(matchGroup.matches.map(m => m.id), roles)
-      toast.success(`Signed up for ${matchGroup.matches.length} match${matchGroup.matches.length > 1 ? 'es' : ''}!`)
+      await onSignup(matchGroup, roles)
+      toast.success('Availability saved for ' + matchGroup.formattedDate)
       onClose()
-    } catch { toast.error('Failed to sign up') }
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : 'Could not save availability. Please try again.')
+    }
     finally {
       submittingRef.current = false
       setSubmitting(false)
@@ -148,14 +124,10 @@ function SignupModal({ matchGroup, currentUserId, onClose, onSignup }: {
 
   return createPortal(
     <div className="signup-modal-overlay" onClick={onClose} role="presentation">
-<DialogA11y onClose={onClose} />
-      <div
- className="signup-modal"
- role="dialog"
- aria-modal="true"
- onClick={(e) => e.stopPropagation()}>
+      <DialogA11y onClose={onClose} />
+      <div className="signup-modal" role="dialog" aria-modal="true" aria-labelledby="signup-title" onClick={e => e.stopPropagation()}>
         <div className="signup-modal__header">
-          <h3>Sign Up for Time Slot</h3>
+          <h3 id="signup-title">{editing ? 'Update availability' : 'Sign Up for Time Slot'}</h3>
           <button className="signup-modal__close" onClick={onClose} aria-label="Close modal"><X size={16} /></button>
         </div>
         <div className="signup-modal__body">
@@ -170,26 +142,27 @@ function SignupModal({ matchGroup, currentUserId, onClose, onSignup }: {
               ))}
             </div>
             <p className="signup-modal__note">
-              <Lightbulb size={14} /> You'll be marked as available for all matches at this time. Staff managers will assign you to specific matches later.
+              <Lightbulb size={14} /> Availability covers every match in this slot. A production lead confirms assignments.
+              {editing && ' Uncheck a role to remove it. To withdraw completely, remove your last role under Pending Signups.'}
             </p>
           </div>
           <div className="signup-modal__roles">
             <label className="signup-checkbox">
-              <input type="checkbox" checked={roles.observer} onChange={e => setRoles({ ...roles, observer: e.target.checked })} />
+              <input type="checkbox" disabled={submitting} checked={roles.observer} onChange={e => setRoles({ ...roles, observer: e.target.checked })} />
               <span><Eye size={14} /> I can observe</span>
             </label>
             <label className="signup-checkbox">
-              <input type="checkbox" checked={roles.producer} onChange={e => setRoles({ ...roles, producer: e.target.checked })} />
+              <input type="checkbox" disabled={submitting} checked={roles.producer} onChange={e => setRoles({ ...roles, producer: e.target.checked })} />
               <span><Clapperboard size={14} /> I can produce</span>
             </label>
             <label className="signup-checkbox">
-              <input type="checkbox" checked={roles.caster} onChange={e => setRoles({ ...roles, caster: e.target.checked })} />
+              <input type="checkbox" disabled={submitting} checked={roles.caster} onChange={e => setRoles({ ...roles, caster: e.target.checked })} />
               <span><Mic size={14} /> I can cast</span>
             </label>
             {roles.caster && (
               <div className="signup-caster-style">
-                <label>Casting Style:</label>
-                <select value={roles.casterStyle || ''} onChange={e => setRoles({ ...roles, casterStyle: e.target.value || undefined })}>
+                <label htmlFor="signup-caster-style">Casting style</label>
+                <select id="signup-caster-style" disabled={submitting} value={roles.casterStyle || ''} onChange={e => setRoles({ ...roles, casterStyle: e.target.value || undefined })}>
                   <option value="">Not specified</option>
                   <option value="play-by-play">Play-by-Play</option>
                   <option value="color">Color</option>
@@ -199,10 +172,11 @@ function SignupModal({ matchGroup, currentUserId, onClose, onSignup }: {
             )}
           </div>
         </div>
+        {saveError && <p className="signup-modal__error" role="alert">{saveError}</p>}
         <div className="signup-modal__footer">
           <button className="signup-modal__cancel" onClick={onClose} disabled={submitting}>Cancel</button>
           <button className="signup-modal__submit" onClick={handleSubmit} disabled={submitting}>
-            {submitting ? 'Signing up...' : 'Sign Up'}
+            {submitting ? 'Saving…' : editing ? 'Save changes' : 'Sign Up'}
           </button>
         </div>
       </div>
@@ -216,19 +190,23 @@ function SignupModal({ matchGroup, currentUserId, onClose, onSignup }: {
 export function StaffSignupsView() {
   const { user } = useAuth()
   const [matches, setMatches] = useState<Match[]>([])
+  const [loadError, setLoadError] = useState(false)
   const [loading, setLoading] = useState(true)
   const [selectedMatchGroup, setSelectedMatchGroup] = useState<MatchGroup | null>(null)
-  const [showModal, setShowModal] = useState(false)
+  const { week, setWeek, weeks, visible } = useProductionWeek(matches)
 
   useEffect(() => { fetchMatches() }, [])
 
   const fetchMatches = async () => {
     try {
       setLoading(true)
+      setLoadError(false)
       const response = await fetch('/api/production/matches-with-signups')
+      if (!response.ok) throw new Error('Could not load time slots')
       const data = await response.json()
       setMatches(data.docs || [])
     } catch (error) {
+      setLoadError(true)
       console.error('Error fetching matches:', error)
     } finally {
       setLoading(false)
@@ -237,29 +215,35 @@ export function StaffSignupsView() {
 
   // One request per time slot: the server writes the slot's matches one at a time. Firing a
   // request per match at once raced other signups for the same slot and scattered them.
-  const handleSignup = async (matchIds: number[], roles: SignupRoles) => {
-    try {
-      const response = await fetch('/api/production/staff-signup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matchIds, roles }),
-      })
-      if (!response.ok) throw new Error('Failed to sign up for some matches')
-    } finally {
-      await fetchMatches()
+  const handleSignup = async (group: MatchGroup, roles: SignupRoles) => {
+    const response = await fetch('/api/production/staff-signup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ matchIds: group.matches.map(m => m.id), slotTime: group.dateTime, roles, replaceRoles: true }),
+    }).catch(() => null)
+    if (!response?.ok) {
+      const body = await response?.json().catch(() => null)
+      if (response?.status === 409) {
+        setSelectedMatchGroup(null)
+        toast.error(body?.error || 'This time slot changed. Review the updated matches.')
+        await fetchMatches()
+      }
+      // Refreshing unmounts the form. Keep the draft on a temporary failure.
+      throw new Error(body?.error || 'Could not save availability. Please try again.')
     }
+    await fetchMatches()
   }
 
-  const handleRemoveSignup = async (matchIds: number[], role: 'observer' | 'producer' | 'caster') => {
+  const handleRemoveSignup = async (group: MatchGroup, role: 'observer' | 'producer' | 'caster') => {
     try {
       const response = await fetch('/api/production/staff-signup', {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matchIds, role }),
+        body: JSON.stringify({ matchIds: group.matches.map(m => m.id), slotTime: group.dateTime, role }),
       })
-      if (!response.ok) throw new Error('Failed to remove signup')
+      if (!response.ok) throw new Error((await response.json()).error || 'Failed to remove signup')
       toast.success('Signup removed')
-    } catch { toast.error('Failed to remove signup') }
+    } catch (error) { toast.error(error instanceof Error ? error.message : 'Failed to remove signup') }
     finally { await fetchMatches() }
   }
 
@@ -291,29 +275,6 @@ export function StaffSignupsView() {
       holdsRole(pw.assignedDirectors, userId) ||
       pw.assignedCasters?.some(c => getUserId(c.user) === userId)
     )
-  }
-
-  const isRoleAssigned = (match: Match, userId: number | null, role: 'observer' | 'producer' | 'caster'): boolean => {
-    if (!userId) return false
-    const pw = match.productionWorkflow
-    if (!pw) return false
-    if (role === 'observer') return holdsRole(pw.assignedObservers, userId)
-    // Producer signups feed both the producer and the director slot.
-    if (role === 'producer') return holdsRole(pw.assignedProducers, userId) || holdsRole(pw.assignedDirectors, userId)
-    if (role === 'caster') return pw.assignedCasters?.some(c => getUserId(c.user) === userId) || false
-    return false
-  }
-
-  const getMySignupRoles = (match: Match, userId: number | null): { role: string; key: 'observer' | 'producer' | 'caster' }[] => {
-    if (!userId) return []
-    const pw = match.productionWorkflow
-    if (!pw) return []
-    const roles: { role: string; key: 'observer' | 'producer' | 'caster' }[] = []
-    if (pw.observerSignups?.some(u => getUserId(u) === userId)) roles.push({ role: 'Observer', key: 'observer' })
-    if (pw.producerSignups?.some(u => getUserId(u) === userId)) roles.push({ role: 'Producer', key: 'producer' })
-    const caster = pw.casterSignups?.find(c => getUserId(c.user) === userId)
-    if (caster) roles.push({ role: caster.style ? `Caster (${caster.style})` : 'Caster', key: 'caster' })
-    return roles
   }
 
   const getMyAssignedRoles = (match: Match, userId: number | null): string[] => {
@@ -349,27 +310,20 @@ export function StaffSignupsView() {
       .sort((a, b) => new Date(a.dateTime).getTime() - new Date(b.dateTime).getTime())
   }
 
-  const matchGroups = groupMatchesByTime(matches)
+  const matchGroups = groupMatchesByTime(visible)
 
   // My signups and assignments
-  const myAssignments = matches.filter(m => isUserAssigned(m, currentUserId) && m.productionWorkflow?.includeInSchedule === true)
+  const myAssignments = visible.filter(m => isUserAssigned(m, currentUserId))
   const assignedTimeSlots = new Set(myAssignments.map(m => new Date(m.date).toISOString()))
-  const myPendingSignups = matches.filter(m =>
-    isUserSignedUp(m, currentUserId) &&
-    !isUserAssigned(m, currentUserId) &&
-    !assignedTimeSlots.has(new Date(m.date).toISOString())
-  )
-
-  // Group pending signups by time
-  const pendingGroupMap = new Map<string, Match[]>()
-  myPendingSignups.forEach(match => {
-    const dt = new Date(match.date).toISOString()
-    if (!pendingGroupMap.has(dt)) pendingGroupMap.set(dt, [])
-    pendingGroupMap.get(dt)!.push(match)
-  })
+  const pendingGroups = matchGroups.filter(group => !assignedTimeSlots.has(group.dateTime) &&
+    group.matches.some(m => isUserSignedUp(m, currentUserId)))
 
   if (loading) {
     return <div className="production-dashboard__loading">Loading matches...</div>
+  }
+
+  if (loadError) {
+    return <div role="alert">Could not load time slots. <button onClick={fetchMatches}>Try again</button></div>
   }
 
   return (
@@ -377,11 +331,13 @@ export function StaffSignupsView() {
       {/* Header */}
       <div className="staff-signups-v2__header">
         <h2>Staff Signups</h2>
-        <p>Sign up for upcoming matches and track your assignments</p>
+        <p>Sign up once per time. A lead picks the match and role.</p>
         <div className="staff-signups-v2__tz">
-          <Globe size={12} /> Times shown in {Intl.DateTimeFormat().resolvedOptions().timeZone}
+          <Globe size={12} /> Times shown in {Intl.DateTimeFormat().resolvedOptions().timeZone.replaceAll('_', ' ')}
         </div>
       </div>
+
+      <ProductionWeekFilter week={week} setWeek={setWeek} weeks={weeks} />
 
       {/* ── My Assignments (compact pills) ── */}
       {myAssignments.length > 0 && (
@@ -391,6 +347,7 @@ export function StaffSignupsView() {
           </h3>
           <div className="staff-signups-v2__assignments">
             {myAssignments.map(match => {
+              const scheduled = match.productionWorkflow?.includeInSchedule === true
               const assignedRoles = getMyAssignedRoles(match, currentUserId)
               return (
                 <div key={match.id} className="staff-signups-v2__assignment-row">
@@ -401,9 +358,10 @@ export function StaffSignupsView() {
                     })}
                   </span>
                   <span className="staff-signups-v2__assignment-title">{match.title}</span>
+                  {!scheduled && <span className="staff-signups-v2__awaiting">Awaiting schedule</span>}
                   <div className="staff-signups-v2__assignment-roles">
                     {assignedRoles.map((role, idx) => (
-                      <span key={idx} className="staff-signups-v2__role-pill staff-signups-v2__role-pill--confirmed">
+                      <span key={idx} className={`staff-signups-v2__role-pill staff-signups-v2__role-pill--${scheduled ? 'confirmed' : 'pending'}`}>
                         <Lock size={10} /> {role}
                       </span>
                     ))}
@@ -412,57 +370,43 @@ export function StaffSignupsView() {
               )
             })}
           </div>
+          <p className="staff-signups-v2__tz">Need a change? Contact your production lead to release an assigned slot.</p>
         </div>
       )}
 
       {/* ── My Pending Signups (compact pills with remove) ── */}
-      {pendingGroupMap.size > 0 && (
+      {pendingGroups.length > 0 && (
         <div className="staff-signups-v2__section">
           <h3 className="staff-signups-v2__section-title staff-signups-v2__section-title--pending">
-            <Clock size={14} /> Pending Signups ({myPendingSignups.length})
+            <Clock size={14} /> Pending Signups ({pendingGroups.length})
           </h3>
           <div className="staff-signups-v2__pending">
-            {Array.from(pendingGroupMap.entries()).map(([dateTime, groupMatches]) => {
-              const allRoles = new Map<string, { key: 'observer' | 'producer' | 'caster'; matchIds: number[] }>()
-              groupMatches.forEach(match => {
-                const roles = getMySignupRoles(match, currentUserId)
-                roles.forEach(r => {
-                  if (!allRoles.has(r.role)) allRoles.set(r.role, { key: r.key, matchIds: [] })
-                  allRoles.get(r.role)!.matchIds.push(match.id)
-                })
-              })
-
+            {pendingGroups.map(group => {
+              const roles = myRoles(group, currentUserId)
+              const labels = {
+                observer: 'Observer', producer: 'Producer',
+                caster: roles.casterStyle ? `Caster (${roles.casterStyle})` : 'Caster',
+              }
               return (
-                <div key={dateTime} className="staff-signups-v2__pending-row">
-                  <span className="staff-signups-v2__pending-date">
-                    {new Date(dateTime).toLocaleDateString('en-US', {
-                      weekday: 'short', month: 'short', day: 'numeric',
-                      hour: 'numeric', minute: '2-digit',
-                    })}
-                  </span>
+                <div key={group.dateTime} className="staff-signups-v2__pending-row">
+                  <span className="staff-signups-v2__pending-date">{group.formattedDate}</span>
                   <span className="staff-signups-v2__pending-matches">
-                    {groupMatches.length} match{groupMatches.length > 1 ? 'es' : ''}
+                    {group.matches.length === 1 ? group.matches[0].title : `${group.matches.length} matches`}
                   </span>
                   <div className="staff-signups-v2__pending-roles">
-                    {Array.from(allRoles.entries()).map(([roleName, { key, matchIds }]) => {
-                      const isLocked = groupMatches.some(m => isRoleAssigned(m, currentUserId, key))
-                      return (
-                        <span key={roleName} className={`staff-signups-v2__role-pill staff-signups-v2__role-pill--pending staff-signups-v2__role-pill--${key}`}>
-                          {roleName}
-                          {isLocked ? (
-                            <Lock size={10} className="staff-signups-v2__role-lock" />
-                          ) : (
-                            <button
-                              className="staff-signups-v2__role-remove"
-                              onClick={() => handleRemoveSignup(matchIds, key)}
-                              title="Remove signup"
-                            >
-                              <X size={10} />
-                            </button>
-                          )}
-                        </span>
-                      )
-                    })}
+                    {(['observer', 'producer', 'caster'] as const).map(key => roles[key] && (
+                      <span key={key} className={`staff-signups-v2__role-pill staff-signups-v2__role-pill--pending staff-signups-v2__role-pill--${key}`}>
+                        {labels[key]}
+                        <button
+                          className="staff-signups-v2__role-remove"
+                          onClick={() => handleRemoveSignup(group, key)}
+                          aria-label={`Remove ${labels[key]} signup for ${group.formattedDate}`}
+                          title="Remove signup"
+                        >
+                          <X size={10} />
+                        </button>
+                      </span>
+                    ))}
                   </div>
                 </div>
               )
@@ -494,9 +438,11 @@ export function StaffSignupsView() {
               </thead>
               <tbody>
                 {matchGroups.map(group => {
-                  const counts = getGroupRoleCounts(group)
+                  const volunteers = slotSignups<User | number>(group.matches)
+                  const counts = { observers: volunteers.observers.length, producers: volunteers.producers.length, casters: volunteers.casters.length }
                   const userSignedUp = group.matches.some(m => isUserSignedUp(m, currentUserId))
-                  const userAssigned = group.matches.some(m => isUserAssigned(m, currentUserId))
+                  const userAssigned = assignedTimeSlots.has(group.dateTime)
+                  const scheduled = group.matches.some(m => m.productionWorkflow?.includeInSchedule && isUserAssigned(m, currentUserId))
                   const hasReschedule = group.matches.some(m => m.productionWorkflow?.dateChanged)
                   const totalSignups = counts.observers + counts.producers + counts.casters
 
@@ -520,24 +466,24 @@ export function StaffSignupsView() {
                           ))}
                         </div>
                       </td>
-                      <td className="staff-signups-v2__td-count">
+                      <td data-label="Obs" className="staff-signups-v2__td-count">
                         <span className={counts.observers > 0 ? 'staff-signups-v2__count--has' : 'staff-signups-v2__count--none'}>
                           {counts.observers}
                         </span>
                       </td>
-                      <td className="staff-signups-v2__td-count">
+                      <td data-label="Prod" className="staff-signups-v2__td-count">
                         <span className={counts.producers > 0 ? 'staff-signups-v2__count--has' : 'staff-signups-v2__count--none'}>
                           {counts.producers}
                         </span>
                       </td>
-                      <td className="staff-signups-v2__td-count">
+                      <td data-label="Cast" className="staff-signups-v2__td-count">
                         <span className={counts.casters > 0 ? 'staff-signups-v2__count--has' : 'staff-signups-v2__count--none'}>
                           {counts.casters}
                         </span>
                       </td>
                       <td>
                         {userAssigned ? (
-                          <span className="collection-list-tab__badge collection-list-tab__badge--complete">Assigned</span>
+                          <span className="collection-list-tab__badge collection-list-tab__badge--complete">{scheduled ? 'Assigned' : 'Awaiting schedule'}</span>
                         ) : userSignedUp ? (
                           <span className="collection-list-tab__badge collection-list-tab__badge--scheduled">Signed Up</span>
                         ) : totalSignups === 0 ? (
@@ -547,12 +493,12 @@ export function StaffSignupsView() {
                         )}
                       </td>
                       <td>
-                        <button
+                        {!userAssigned && <button
                           className={`staff-signups-v2__action-btn ${userSignedUp ? 'staff-signups-v2__action-btn--active' : ''}`}
-                          onClick={() => { setSelectedMatchGroup(group); setShowModal(true) }}
+                          onClick={() => setSelectedMatchGroup(group)}
                         >
-                          {userSignedUp ? '✓ Edit' : 'Sign Up'}
-                        </button>
+                          {userSignedUp ? 'Edit roles' : 'Sign Up'}
+                        </button>}
                       </td>
                     </tr>
                   )
@@ -564,11 +510,11 @@ export function StaffSignupsView() {
       </div>
 
       {/* Signup Modal */}
-      {showModal && (
+      {selectedMatchGroup && (
         <SignupModal
           matchGroup={selectedMatchGroup}
           currentUserId={currentUserId}
-          onClose={() => { setShowModal(false); setSelectedMatchGroup(null) }}
+          onClose={() => setSelectedMatchGroup(null)}
           onSignup={handleSignup}
         />
       )}

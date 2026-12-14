@@ -1,41 +1,34 @@
 import { getDiscordClient } from '../bot'
 import { getTeamAffiliations, affiliationLabel } from '@/utilities/teamAffiliations'
 import { EmbedBuilder } from 'discord.js'
-import type { TextChannel } from 'discord.js'
+import type { TextChannel, Message } from 'discord.js'
 import { getStreams } from '../utils/twitchAuth'
 import { serviceHealth } from '../serviceHealth'
 
 let liveRosterInterval: NodeJS.Timeout | null = null
-let isRunning = false
+let firstCheck: NodeJS.Timeout | null = null
+let pending: Promise<{ live: number; total: number }> | null = null
 
 const POLL_INTERVAL_MS = 3 * 60 * 1000
-const POLL_TIMEOUT_MS = 2 * 60 * 1000
 
-const rosterMessageIds: Record<string, string | null> = {
-  'content-creator': null,
-  'player': null,
-}
+const rosterMessageIds: Record<string, string> = {}
 
 export function startTwitchLiveRoster(): void {
   if (liveRosterInterval) return
 
   console.log('[Twitch] Starting live roster service')
 
-  setTimeout(() => {
+  firstCheck = setTimeout(() => {
     runLiveRosterCheck().catch(console.error)
   }, 60000)
 
   liveRosterInterval = setInterval(() => {
-    if (isRunning) {
-      console.warn('[Twitch] Previous poll still running, skipping')
-      serviceHealth.record('twitch-roster', false, 'skipped - previous run still active')
-      return
-    }
     runLiveRosterCheck().catch(err => console.error('[Twitch] Unhandled poll error:', err))
   }, POLL_INTERVAL_MS)
 }
 
 export function stopTwitchLiveRoster(): void {
+  if (firstCheck) clearTimeout(firstCheck)
   if (liveRosterInterval) {
     clearInterval(liveRosterInterval)
     liveRosterInterval = null
@@ -59,232 +52,190 @@ function getChannelForCategory(category: string): string | null {
 }
 
 async function runLiveRosterCheck(): Promise<{ live: number; total: number }> {
+  if (pending) return pending
   const start = Date.now()
-  isRunning = true
+  pending = refreshRoster()
   try {
-    const result = await Promise.race([
-      _runLiveRosterCheck(start),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('Poll timed out')), POLL_TIMEOUT_MS),
-      ),
-    ])
+    const result = await pending
+    serviceHealth.record('twitch-roster', true, `${result.live}/${result.total} live`, Date.now() - start)
     return result
-  } catch (error) {
-    const durationMs = Date.now() - start
-    console.error(`[Twitch] Poll failed after ${durationMs}ms:`, error)
-    serviceHealth.record('twitch-roster', false, (error as Error).message, durationMs)
-    return { live: 0, total: 0 }
+  } catch (err) {
+    serviceHealth.record('twitch-roster', false, (err as Error).message, Date.now() - start)
+    throw err
   } finally {
-    isRunning = false
+    pending = null
   }
 }
 
-async function _runLiveRosterCheck(start: number): Promise<{ live: number; total: number }> {
+async function refreshRoster(): Promise<{ live: number; total: number }> {
+  const { getPayload } = await import('payload')
+  const configPromise = await import('@/payload.config')
+  const payload = await getPayload({ config: configPromise.default })
+
+  const streamers = await payload.find({
+    collection: 'twitch-streamers' as any,
+    where: { active: { equals: true } },
+    pagination: false,
+    depth: 2,
+  })
+
+  if (streamers.docs.length === 0) {
+    await updateDiscordEmbeds({})
+    return { live: 0, total: 0 }
+  }
+
+  const usernames = streamers.docs.map((doc: any) => doc.twitchUsername as string)
+
+  const liveStreams = await getStreams(usernames)
+  const liveMap = new Map<string, any>()
+  for (const stream of liveStreams) {
+    liveMap.set(stream.user_login.toLowerCase(), stream)
+  }
+
+  // "Player for Steel" per linked person, one teams query for the whole roster.
+  const teamNameCache = new Map<string, string>()
   try {
-    const { getPayload } = await import('payload')
-    const configPromise = await import('@/payload.config')
-    const payload = await getPayload({ config: configPromise.default })
+    const personIds = streamers.docs
+      .map((d: any) => (d.person && typeof d.person === 'object' ? d.person.id : null))
+      .filter((id: any): id is number => typeof id === 'number')
+    const affiliations = await getTeamAffiliations(payload, personIds)
+    for (const [pid, a] of affiliations) teamNameCache.set(String(pid), affiliationLabel(a))
+  } catch {
+    // Ignore team lookup errors
+  }
 
-    const streamers = await payload.find({
-      collection: 'twitch-streamers' as any,
-      where: { active: { equals: true } },
-      limit: 100,
-      depth: 2,
-    })
+  const liveByCategory: Record<string, any[]> = {
+    'content-creator': [],
+    'player': [],
+  }
 
-    if (streamers.docs.length === 0) {
-      updateDiscordEmbeds({})
-      return { live: 0, total: 0 }
+  let failed = 0
+  for (const doc of streamers.docs) {
+    const streamer = doc as any
+    const username = (streamer.twitchUsername as string).toLowerCase()
+    const category = (streamer.category as string) || 'content-creator'
+    const stream = liveMap.get(username)
+
+    let teamName: string | null = null
+    if (streamer.person && typeof streamer.person === 'object') {
+      teamName = teamNameCache.get(String(streamer.person.id)) || null
     }
 
-    const usernames = streamers.docs.map((doc: any) => doc.twitchUsername as string)
-
-    const liveStreams = await getStreams(usernames)
-    const liveMap = new Map<string, any>()
-    for (const stream of liveStreams) {
-      liveMap.set(stream.user_login.toLowerCase(), stream)
-    }
-
-    // "Player for Steel" per linked person, one teams query for the whole roster.
-    const teamNameCache = new Map<string, string>()
-    try {
-      const personIds = streamers.docs
-        .map((d: any) => (d.person && typeof d.person === 'object' ? d.person.id : null))
-        .filter((id: any): id is number => typeof id === 'number')
-      const affiliations = await getTeamAffiliations(payload, personIds)
-      for (const [pid, a] of affiliations) teamNameCache.set(String(pid), affiliationLabel(a))
-    } catch {
-      // Ignore team lookup errors
-    }
-
-    const liveByCategory: Record<string, any[]> = {
-      'content-creator': [],
-      'player': [],
-    }
-
-    for (const doc of streamers.docs) {
-      const streamer = doc as any
-      const username = (streamer.twitchUsername as string).toLowerCase()
-      const category = (streamer.category as string) || 'content-creator'
-      const stream = liveMap.get(username)
-
-      let teamName: string | null = null
-      if (streamer.person && typeof streamer.person === 'object') {
-        teamName = teamNameCache.get(String(streamer.person.id)) || null
+    if (stream) {
+      const liveData = {
+        ...streamer,
+        teamName,
+        currentStreamTitle: stream.title,
+        currentGame: stream.game_name,
+        viewerCount: stream.viewer_count,
+        thumbnailUrl: stream.thumbnail_url
+          ?.replace('{width}', '440')
+          ?.replace('{height}', '248'),
+        streamStartedAt: stream.started_at,
       }
 
-      if (stream) {
-        const liveData = {
-          ...streamer,
-          teamName,
-          currentStreamTitle: stream.title,
-          currentGame: stream.game_name,
-          viewerCount: stream.viewer_count,
-          thumbnailUrl: stream.thumbnail_url
-            ?.replace('{width}', '440')
-            ?.replace('{height}', '248'),
-          streamStartedAt: stream.started_at,
-        }
+      if (liveByCategory[category]) {
+        liveByCategory[category].push(liveData)
+      }
 
-        if (liveByCategory[category]) {
-          liveByCategory[category].push(liveData)
-        }
-
+      try {
+        await payload.update({
+          collection: 'twitch-streamers' as any,
+          id: doc.id,
+          data: {
+            isLive: true,
+            currentStreamTitle: stream.title,
+            currentGame: stream.game_name,
+            viewerCount: stream.viewer_count,
+            thumbnailUrl: stream.thumbnail_url
+              ?.replace('{width}', '440')
+              ?.replace('{height}', '248'),
+            streamStartedAt: stream.started_at,
+          } as any,
+        })
+      } catch (err) {
+        failed++
+        console.error(`[Twitch] Failed to update live status for ${username}:`, err)
+      }
+    } else {
+      if (streamer.isLive) {
         try {
           await payload.update({
             collection: 'twitch-streamers' as any,
             id: doc.id,
             data: {
-              isLive: true,
-              currentStreamTitle: stream.title,
-              currentGame: stream.game_name,
-              viewerCount: stream.viewer_count,
-              thumbnailUrl: stream.thumbnail_url
-                ?.replace('{width}', '440')
-                ?.replace('{height}', '248'),
-              streamStartedAt: stream.started_at,
+              isLive: false,
+              currentStreamTitle: null,
+              currentGame: null,
+              viewerCount: null,
+              thumbnailUrl: null,
+              streamStartedAt: null,
             } as any,
           })
         } catch (err) {
-          console.error(`[Twitch] Failed to update live status for ${username}:`, err)
-        }
-      } else {
-        if (streamer.isLive) {
-          try {
-            await payload.update({
-              collection: 'twitch-streamers' as any,
-              id: doc.id,
-              data: {
-                isLive: false,
-                currentStreamTitle: null,
-                currentGame: null,
-                viewerCount: null,
-                thumbnailUrl: null,
-                streamStartedAt: null,
-              } as any,
-            })
-          } catch (err) {
-            console.error(`[Twitch] Failed to update offline status for ${username}:`, err)
-          }
+          failed++
+          console.error(`[Twitch] Failed to update offline status for ${username}:`, err)
         }
       }
     }
-
-    let totalLive = 0
-    for (const category of ['content-creator', 'player'] as const) {
-      const liveStreamers = liveByCategory[category] || []
-      liveStreamers.sort((a, b) => (b.viewerCount || 0) - (a.viewerCount || 0))
-      totalLive += liveStreamers.length
-    }
-
-    updateDiscordEmbeds(liveByCategory)
-
-    const durationMs = Date.now() - start
-    console.log(`[Twitch] Poll complete: ${totalLive}/${streamers.docs.length} live (${durationMs}ms)`)
-    serviceHealth.record('twitch-roster', true, `${totalLive}/${streamers.docs.length} live`, durationMs)
-    return { live: totalLive, total: streamers.docs.length }
-  } catch (error) {
-    const durationMs = Date.now() - start
-    console.error(`[Twitch] Live roster check error (${durationMs}ms):`, error)
-    serviceHealth.record('twitch-roster', false, (error as Error).message, durationMs)
-    return { live: 0, total: 0 }
   }
+
+  let totalLive = 0
+  for (const category of ['content-creator', 'player'] as const) {
+    const liveStreamers = liveByCategory[category] || []
+    liveStreamers.sort((a, b) => (b.viewerCount || 0) - (a.viewerCount || 0))
+    totalLive += liveStreamers.length
+  }
+
+  await updateDiscordEmbeds(liveByCategory)
+  if (failed) throw new Error(`Could not save ${failed} streamer updates`)
+  return { live: totalLive, total: streamers.docs.length }
 }
 
-function updateDiscordEmbeds(liveByCategory: Record<string, any[]>): void {
-  const client = getDiscordClient()
-  if (!client) {
-    console.warn('[Twitch] Discord client not available, skipping embed updates')
-    return
-  }
-
+async function updateDiscordEmbeds(liveByCategory: Record<string, any[]>): Promise<void> {
   const creatorsChannel = process.env.DISCORD_LIVE_ROSTER_CREATORS_CHANNEL
   const playersChannel = process.env.DISCORD_LIVE_ROSTER_PLAYERS_CHANNEL
   if (!creatorsChannel && !playersChannel) return
 
+  const client = getDiscordClient()
+  if (!client) throw new Error('Discord client unavailable')
+  const failures: string[] = []
   for (const category of ['content-creator', 'player'] as const) {
     const channelId = getChannelForCategory(category)
     if (!channelId) continue
-    const liveStreamers = liveByCategory[category] || []
-    updateRosterMessage(client, channelId, liveStreamers, category).catch(err =>
-      console.error(`[Twitch] Failed to update ${category} embed:`, err),
-    )
-  }
-}
-
-/**
- * Update or create the roster message in a channel.
- * Uses individual embeds per live streamer (up to 10 per message).
- */
-async function updateRosterMessage(
-  client: any,
-  channelId: string,
-  liveStreamers: any[],
-  category: string,
-): Promise<void> {
-  try {
-    const channel = await client.channels.fetch(channelId) as TextChannel
-    if (!channel?.isTextBased()) return
-
-    // Build embeds - individual cards per streamer, or offline card
-    const embeds = liveStreamers.length > 0
-      ? buildStreamerEmbeds(liveStreamers, category)
-      : [buildOfflineEmbed(category)]
-
-    // Try to load the persistent message ID from memory
-    const messageId = rosterMessageIds[category]
-
-    if (messageId) {
-      try {
-        const message = await channel.messages.fetch(messageId)
-        await message.edit({ embeds })
-        return
-      } catch {
-        rosterMessageIds[category] = null
+    try {
+      const channel = await client.channels.fetch(channelId) as TextChannel
+      if (!channel?.isTextBased()) throw new Error('Cannot access roster channel')
+      const streamers = liveByCategory[category] || []
+      const embeds = streamers.length ? buildStreamerEmbeds(streamers, category) : [buildOfflineEmbed(category)]
+      const offlineTitle = buildOfflineEmbed(category).data.title
+      const liveFooter = category === 'player' ? /^\d+ players? live • Updated$/ : /^\d+ creators? live • Updated$/
+      const matches = (m: Message) => {
+        if (m.author.id !== client.user?.id || m.content || m.interactionMetadata) return false
+        const last = m.embeds.at(-1)
+        return (last?.title === offlineTitle && last?.footer?.text === 'Updated') || liveFooter.test(last?.footer?.text ?? '')
       }
-    }
 
-    // If no stored message, look for an existing bot message in the channel
-    if (!rosterMessageIds[category]) {
-      const messages = await channel.messages.fetch({ limit: 10 })
-      const botMessage = messages.find((m: any) => m.author.id === client.user?.id)
-      if (botMessage) {
-        rosterMessageIds[category] = botMessage.id
-        try {
-          await botMessage.edit({ embeds })
-          return
-        } catch {
-          rosterMessageIds[category] = null
-        }
+      const key = `${channelId}:${category}`
+      const id = rosterMessageIds[key]
+      let post = id ? await channel.messages.fetch(id).catch(err => {
+        if (err.code !== 10008) throw err
+        return null
+      }) : null
+      if (!post || !matches(post)) {
+        const history = await channel.messages.fetch({ limit: 100 })
+        post = history.find(matches) ?? null
       }
+      // A failed edit is retried on the next check. Never create a second
+      // roster just because Discord rejected an edit or history lookup.
+      if (post) await post.edit({ embeds })
+      else post = await channel.send({ embeds })
+      rosterMessageIds[key] = post.id
+    } catch (err) {
+      failures.push(`${category}: ${(err as Error).message}`)
     }
-
-    // Post a new persistent message
-    const message = await channel.send({ embeds })
-    rosterMessageIds[category] = message.id
-  } catch (error) {
-    console.error(`[Twitch] Error updating ${category} roster message:`, error)
   }
+  if (failures.length) throw new Error(failures.join(', '))
 }
 
 /**
@@ -331,7 +282,7 @@ function buildStreamerEmbeds(liveStreamers: any[], category: string): EmbedBuild
     const embed = new EmbedBuilder()
       .setColor(accentColor)
       .setAuthor({
-        name: `🔴 ${displayName} is live!`,
+        name: `🔴 ${displayName.slice(0, 80)} is live!`,
         url: `https://twitch.tv/${username}`,
         iconURL: streamer.profileImageUrl || undefined,
       })
@@ -340,8 +291,8 @@ function buildStreamerEmbeds(liveStreamers: any[], category: string): EmbedBuild
 
     // Description: subtitle + stats
     const descLines: string[] = []
-    if (subtitle) descLines.push(subtitle)
-    descLines.push(`🎮 ${game} • 👁 ${viewers.toLocaleString()} viewers${duration ? ` • ⏱ ${duration}` : ''}`)
+    if (subtitle) descLines.push(subtitle.slice(0, 120))
+    descLines.push(`🎮 ${game.slice(0, 60)} • 👁 ${viewers.toLocaleString()} viewers${duration ? ` • ⏱ ${duration}` : ''}`)
     embed.setDescription(descLines.join('\n'))
 
     // Stream preview thumbnail
@@ -362,10 +313,12 @@ function buildStreamerEmbeds(liveStreamers: any[], category: string): EmbedBuild
       return `**[${name}](https://twitch.tv/${s.twitchUsername})** - ${game} • 👁 ${viewers.toLocaleString()}`
     })
 
+    const summary = overflowLines.join('\n')
     const overflowEmbed = new EmbedBuilder()
       .setColor(accentColor)
       .setTitle(`➕ ${overflow.length} more ${isPlayers ? 'player' : 'creator'}${overflow.length !== 1 ? 's' : ''} also live`)
-      .setDescription(overflowLines.join('\n'))
+      .setDescription(summary.length <= 1100 ? summary
+        : summary.slice(0, 1100).split('\n').slice(0, -1).concat('…').join('\n'))
 
     embeds.push(overflowEmbed)
   }

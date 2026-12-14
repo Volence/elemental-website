@@ -6,6 +6,7 @@
  * `createFaceitFetchers` wires the real endpoints. Applying the plan lives in
  * src/discord/services/faceitRolloverApply.ts.
  */
+import { fetchSeasonTree } from './faceitApi'
 import { FACEIT_DIVISIONS, type FaceitDivision } from './divisions'
 
 export const FACEIT_LEAGUE_ID = process.env.FACEIT_LEAGUE_ID || '88c7f7ec-4cb8-44d3-a5db-6e808639c232'
@@ -54,14 +55,7 @@ export function createFaceitFetchers(apiKey: string | undefined): RolloverFetche
         end: s.time_end ?? null,
       }))
     },
-    async fetchSeasonTree(seasonId) {
-      const res = await fetch(`${TEAM_LEAGUES_BASE}/seasons/tree?entityType=season&entityId=${seasonId}`, {
-        signal: AbortSignal.timeout(15_000),
-      })
-      if (!res.ok) throw new Error(`FACEIT season tree returned ${res.status}`)
-      const data = await res.json()
-      return data?.payload ?? null
-    },
+    fetchSeasonTree,
     async fetchChampionshipTeams(championshipId) {
       if (!apiKey) throw new Error('FACEIT_API_KEY is not set')
       return fetchAllSubscriptions(championshipId, (url) =>
@@ -87,8 +81,9 @@ export async function fetchAllSubscriptions(
     const res = await doFetch(`${DATA_API_BASE}/championships/${championshipId}/subscriptions?offset=${offset}&limit=100`)
     if (!res.ok) throw new Error(`FACEIT subscriptions returned ${res.status} for ${championshipId}`)
     const data = await res.json()
-    const items: any[] = data?.items || []
-    if (items.length === 0) break
+    const items: any[] = data?.items
+    if (!Array.isArray(items)) throw new Error('Invalid FACEIT subscription page')
+    if (items.length === 0) return teams
     for (const item of items) {
       const t = item?.team
       if (t?.team_id && !seen.has(String(t.team_id))) {
@@ -97,10 +92,10 @@ export async function fetchAllSubscriptions(
       }
     }
     const end = typeof data?.end === 'number' ? data.end : offset + items.length
-    if (end <= offset) break
+    if (!Number.isSafeInteger(end) || end <= offset) throw new Error('FACEIT subscription paging stalled')
     offset = end
   }
-  return teams
+  throw new Error('FACEIT subscription page limit reached')
 }
 
 // Division / region normalisation shared by the tree walk
@@ -121,7 +116,7 @@ export function normalizeRegion(codeOrName: string): RolloverRegion | null {
 }
 
 export interface PlannedLeague {
-  /** `${seasonId}:${stageId}` */
+  /** Season and stage, plus championship for split conferences. */
   key: string
   /** "Season 10 Masters NA" */
   name: string
@@ -145,7 +140,7 @@ function isRegularSeasonStage(stage: any): boolean {
   return name.startsWith('regular season')
 }
 
-/** Regular-season stages in tracked regions and divisions, one PlannedLeague each. */
+/** Regular-season stages in tracked regions and divisions, one template per championship. */
 export function leaguesFromTree(tree: any, season: FaceitSeasonInfo, leagueId: string): PlannedLeague[] {
   const out: PlannedLeague[] = []
   for (const region of tree?.regions || []) {
@@ -156,21 +151,24 @@ export function leaguesFromTree(tree: any, season: FaceitSeasonInfo, leagueId: s
       if (!div) continue
       for (const stage of division.stages || []) {
         if (!isRegularSeasonStage(stage)) continue
-        const conference = (stage.conferences || []).find((c: any) => c?.championship_id) ?? null
-        if (!conference) continue
-        out.push({
-          key: `${season.id}:${stage.id}`,
-          name: `Season ${season.number} ${div} ${regionCode}`,
-          seasonNumber: season.number,
-          division: div,
-          region: regionCode,
-          conference: String(conference.name || '').trim(),
-          leagueId,
-          seasonId: season.id,
-          stageId: String(stage.id),
-          championshipId: String(conference.championship_id),
-          existingId: null,
-        })
+        const conferences = (stage.conferences || []).filter((c: any) => c?.championship_id)
+        for (const conference of conferences) {
+          const split = conferences.length > 1
+          const label = String(conference.name || '').trim()
+          out.push({
+            key: [season.id, stage.id, ...(split ? [conference.championship_id] : [])].join(':'),
+            name: `Season ${season.number} ${div} ${regionCode}` + (split ? ' ' + (label || conference.championship_id) : ''),
+            seasonNumber: season.number,
+            division: div,
+            region: regionCode,
+            conference: label,
+            leagueId,
+            seasonId: season.id,
+            stageId: String(stage.id),
+            championshipId: String(conference.championship_id),
+            existingId: null,
+          })
+        }
       }
     }
   }
@@ -192,6 +190,7 @@ export interface ExistingLeagueInput {
   name: string
   seasonId: string | null
   stageId: string | null
+  championshipId?: string | null
   isActive: boolean
   seasonNumber: number | null
 }
@@ -236,6 +235,7 @@ export interface BuildPlanArgs {
 
 function looksLikeOurs(faceitName: string, teamName: string): boolean {
   const n = faceitName.toLowerCase()
+  if (teamName.trim().toLowerCase() === 'elmt') return n.trim() === 'elmt'
   return n.includes('elmt') && n.includes(teamName.toLowerCase())
 }
 
@@ -245,7 +245,9 @@ export function buildRolloverPlan(args: BuildPlanArgs): RolloverPlan {
 
   // Reuse templates that already exist for this season + stage
   for (const league of leagues) {
-    const hit = args.existingLeagues.find((e) => e.seasonId === league.seasonId && e.stageId === league.stageId)
+    const single = leagues.filter(l => l.stageId === league.stageId).length === 1
+    const hit = args.existingLeagues.find(e => e.seasonId === league.seasonId && e.stageId === league.stageId &&
+      (e.championshipId === league.championshipId || (single && !e.championshipId)))
     league.existingId = hit ? hit.id : null
   }
   const leagueByChampionship = new Map(leagues.map((l) => [l.championshipId, l]))

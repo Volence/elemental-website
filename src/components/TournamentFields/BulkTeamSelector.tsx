@@ -1,10 +1,11 @@
 'use client'
 
+import { SearchInput } from '@/admin-kit/SearchInput'
 import React, { useState, useEffect } from 'react'
 import { FACEIT_DIVISIONS, divisionFromRating } from '@/utilities/divisions'
 import { useField, useFormFields } from '@payloadcms/ui'
 import { toast } from '@payloadcms/ui'
-import { ClipboardList, Target, Search, CheckSquare, XSquare } from 'lucide-react'
+import { ClipboardList, Target, CheckSquare, XSquare } from 'lucide-react'
 
 interface Team {
   id: number
@@ -133,16 +134,13 @@ const BulkTeamSelector: React.FC<any> = ({ path }) => {
       </div>
 
       <div className="bulk-team-selector__filters">
-        <div className="bulk-team-selector__search-wrapper">
-          <Search size={14} className="bulk-team-selector__search-icon" />
-          <input
-            type="text"
-            placeholder="Search teams..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="bulk-team-selector__search"
-          />
-        </div>
+        <SearchInput
+          value={searchTerm}
+          onChange={setSearchTerm}
+          debounceMs={0}
+          placeholder="Search teams..."
+          className="bulk-team-selector__search"
+        />
 
         <select
           value={regionFilter}

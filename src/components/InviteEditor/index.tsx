@@ -1,6 +1,8 @@
 'use client'
 
-import React, { useState, useEffect, useCallback } from 'react'
+import { inputTime, storedTime } from '@/utilities/dateTimeInput'
+import Link from 'next/link'
+import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { PUG_REGIONS } from '@/pug/types'
 import { useSearchParams } from 'next/navigation'
 import {
@@ -78,6 +80,8 @@ export function InviteEditorView() {
   const inviteId = searchParams.get('id')
   const isNew = !inviteId
 
+  const original = useRef<InviteLink | null>(null)
+  const [loadFailed, setLoadFailed] = useState(false)
   const [loading, setLoading] = useState(!isNew)
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle')
   const [errorMsg, setErrorMsg] = useState('')
@@ -100,12 +104,12 @@ export function InviteEditorView() {
 
   // Set default expiry for new invites
   useEffect(() => {
-    if (isNew && !expiresAt) {
+    if (isNew) {
       const d = new Date()
       d.setDate(d.getDate() + 7)
-      setExpiresAt(d.toISOString().slice(0, 16))
+      setExpiresAt(inputTime(d))
     }
-  }, [isNew, expiresAt])
+  }, [isNew])
 
   const fetchTeams = useCallback(async () => {
     try {
@@ -117,33 +121,41 @@ export function InviteEditorView() {
     } catch {}
   }, [])
 
-  const fetchInvite = useCallback(async () => {
-    if (!inviteId) return
+  const fetchInvite = useCallback(async (signal?: AbortSignal) => {
+    if (!inviteId) { setLoading(false); return }
+    setLoading(true)
+    setLoadFailed(false)
     try {
-      const res = await fetch(`/api/invite-links/${inviteId}?depth=1`)
-      if (res.ok) {
-        const inv = await res.json()
-        setToken(inv.token ?? '')
-        setRole(inv.role ?? 'user')
-        setTeamAccess((inv.teamAccess ?? []).map((t: any) => typeof t === 'object' ? t.id : t))
-        setDepartments(inv.departments ?? {})
-        setEmail(inv.email ?? '')
-        setExpiresAt(inv.expiresAt ? inv.expiresAt.slice(0, 16) : '')
-        setUsedAt(inv.usedAt ?? '')
-        setUsedByName(typeof inv.usedBy === 'object' ? (inv.usedBy?.name || inv.usedBy?.email) : '')
-        setCreatedByName(typeof inv.createdBy === 'object' ? (inv.createdBy?.name || inv.createdBy?.email) : '')
-        setPugIsForPug(inv.pugInvite?.isForPug ?? false)
-        setPugApprovedRoles(inv.pugInvite?.approvedRoles ?? [])
-        setPugRegion(inv.pugInvite?.region ?? '')
-      }
-    } catch (err) {
-      console.error('Invite load error:', err)
+      const res = await fetch(`/api/invite-links/${inviteId}?depth=1`, { signal })
+      if (!res.ok) throw new Error('Load failed')
+      const inv = await res.json()
+      if (signal?.aborted) return
+      original.current = inv
+      setToken(inv.token ?? '')
+      setRole(inv.role ?? 'user')
+      setTeamAccess((inv.teamAccess ?? []).map((t: any) => typeof t === 'object' ? t.id : t))
+      setDepartments(inv.departments ?? {})
+      setEmail(inv.email ?? '')
+      setExpiresAt(inputTime(inv.expiresAt))
+      setUsedAt(inv.usedAt ?? '')
+      setUsedByName(typeof inv.usedBy === 'object' ? (inv.usedBy?.name || inv.usedBy?.email) : '')
+      setCreatedByName(typeof inv.createdBy === 'object' ? (inv.createdBy?.name || inv.createdBy?.email) : '')
+      setPugIsForPug(inv.pugInvite?.isForPug ?? false)
+      setPugApprovedRoles(inv.pugInvite?.approvedRoles ?? [])
+      setPugRegion(inv.pugInvite?.region ?? '')
+    } catch {
+      if (!signal?.aborted) setLoadFailed(true)
     } finally {
-      setLoading(false)
+      if (!signal?.aborted) setLoading(false)
     }
   }, [inviteId])
 
-  useEffect(() => { fetchTeams(); fetchInvite() }, [fetchTeams, fetchInvite])
+  useEffect(() => { void fetchTeams() }, [fetchTeams])
+  useEffect(() => {
+    const controller = new AbortController()
+    void fetchInvite(controller.signal)
+    return () => controller.abort()
+  }, [fetchInvite])
 
   const showTeams = ['staff-manager'].includes(role)
 
@@ -151,10 +163,13 @@ export function InviteEditorView() {
     setSaveStatus('saving')
     setErrorMsg('')
     try {
+      const expiration = storedTime(expiresAt, original.current?.expiresAt)
+      if (!expiration) throw new Error('Choose an expiration date and time.')
+      if (pugIsForPug && !pugRegion) throw new Error('Choose a region for the PUG invite.')
       const payload: Record<string, any> = {
         role,
         email: email || null,
-        expiresAt: expiresAt ? new Date(expiresAt).toISOString() : null,
+        expiresAt: expiration,
         departments,
       }
       if (showTeams) payload.teamAccess = teamAccess
@@ -173,9 +188,10 @@ export function InviteEditorView() {
         throw new Error(err.errors?.[0]?.message ?? 'Failed to save')
       }
 
+      const doc = await res.json()
+      original.current = doc.doc ?? doc
       setSaveStatus('saved')
       if (isNew) {
-        const doc = await res.json()
         const newId = doc.doc?.id ?? doc.id
         setTimeout(() => { window.location.href = `/admin/edit-invite?id=${newId}` }, 500)
       } else {
@@ -205,12 +221,18 @@ export function InviteEditorView() {
     window.location.href = '/admin/collections/invite-links'
   }
 
-  const copyLink = () => {
+  const copyLink = async () => {
     const link = `${window.location.origin}/invite/${token}`
-    navigator.clipboard.writeText(link).then(() => {
+    try {
+      await navigator.clipboard.writeText(link)
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)
-    })
+    } catch {
+      const field = document.getElementById('invite-link') as HTMLInputElement | null
+      field?.select()
+      setSaveStatus('error')
+      setErrorMsg('Clipboard unavailable. Copy the selected invite link manually.')
+    }
   }
 
   const toggleTeam = (id: number) => {
@@ -225,9 +247,12 @@ export function InviteEditorView() {
   const status = inviteId ? getInviteStatus({ expiresAt, usedAt } as any) : null
   const isUsed = Boolean(usedAt)
 
+  if (loadFailed) {
+    return <div style={editorStyles.container} role="alert">Could not load this invite. <button onClick={() => void fetchInvite()}>Retry</button></div>
+  }
   if (loading) {
     return (
-      <div style={{ maxWidth: 960, margin: '0 auto', padding: '24px 20px 60px' }}>
+      <div className="record-editor" style={editorStyles.container}>
         <style>{EDITOR_CSS}</style>
         <div style={editorStyles.emptyState}><Loader2 size={32} style={{ animation: 'spin 1s linear infinite' }} /></div>
       </div>
@@ -235,9 +260,9 @@ export function InviteEditorView() {
   }
 
   return (
-    <div style={{ maxWidth: 960, margin: '0 auto', padding: '24px 20px 60px' }}>
+    <div className="record-editor" style={editorStyles.container}>
       <style>{EDITOR_CSS + `
-        .role-option { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 8px; cursor: pointer; transition: all 0.15s; border: 2px solid transparent; }
+        .role-option { text-align: left; background: transparent; font: inherit; display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 8px; cursor: pointer; transition: all 0.15s; border: 2px solid transparent; }
         .role-option:hover { background: rgba(255,255,255,0.03); }
         .role-option.selected { border-color: currentColor; background: rgba(255,255,255,0.02); }
         .role-option.disabled { opacity: 0.35; cursor: not-allowed; }
@@ -249,11 +274,11 @@ export function InviteEditorView() {
         .team-chip.selected { background: rgba(139, 92, 246, 0.08); border-color: rgba(139, 92, 246, 0.3); color: #a78bfa; }
       `}</style>
 
-      <a href="/admin/collections/invite-links" className="back-link"><ArrowLeft size={14} /> Back to Invites</a>
+      <Link href="/admin/collections/invite-links" className="back-link"><ArrowLeft size={14} /> Back to Invites</Link>
 
       {/* Header */}
       <div style={editorStyles.header}>
-        <div style={editorStyles.headerLeft}>
+        <div className="record-heading" style={editorStyles.headerLeft}>
           <div style={{ width: 50, height: 50, borderRadius: 12, background: `${roleConf.color}15`, border: `2px solid ${roleConf.color}30`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 24, flexShrink: 0 }}>
             {roleConf.icon}
           </div>
@@ -266,9 +291,9 @@ export function InviteEditorView() {
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           {status && <span style={{ fontSize: 12, fontWeight: 500, color: status.color, padding: '4px 10px', borderRadius: 12, background: `${status.color}15` }}>{status.label}</span>}
-          {inviteId && <button className="remove-btn" style={{ width: 'auto', padding: '8px 14px', fontSize: 13 }} onClick={handleDelete}><Trash2 size={14} /></button>}
+          {inviteId && <button className="remove-btn" style={{ width: 'auto', padding: '8px 14px', fontSize: 13 }} aria-label="Delete invite" disabled={saveStatus === 'saving'} onClick={handleDelete}><Trash2 size={14} /></button>}
           {!isUsed && (
-            <button className="profile-save-btn" onClick={handleSave} disabled={saveStatus === 'saving'}>
+            <button className="profile-save-btn" onClick={handleSave} disabled={saveStatus === 'saving' || (isNew && saveStatus === 'saved')}>
               {saveStatus === 'saving' ? <><Loader2 size={16} style={{ animation: 'spin 1s linear infinite' }} /> Saving...</>
                 : saveStatus === 'saved' ? <><Check size={16} /> Saved!</>
                 : saveStatus === 'error' ? <><AlertCircle size={16} /> Error</>
@@ -277,16 +302,15 @@ export function InviteEditorView() {
           )}
         </div>
       </div>
-      {saveStatus === 'error' && errorMsg && <p style={{ color: '#f87171', fontSize: 12, marginBottom: 12 }}>{errorMsg}</p>}
+      {saveStatus === 'error' && errorMsg && <p role="alert" style={{ color: '#f87171', fontSize: 12, marginBottom: 12 }}>{errorMsg}</p>}
 
       {/* Copy Link Bar */}
       {token && !isNew && (
         <div className="profile-card" style={{ ...editorStyles.card, padding: '12px 16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 0 }}>
             <LinkIcon size={16} style={{ color: '#34d399', flexShrink: 0 }} />
-            <span style={{ fontFamily: "'SF Mono','Fira Code',monospace", fontSize: 13, color: 'rgba(255,255,255,0.6)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {window.location.origin}/invite/{token}
-            </span>
+            <input id="invite-link" aria-label="Invite link" readOnly value={`${window.location.origin}/invite/${token}`}
+              onFocus={e => e.target.select()} style={{ minWidth: 0, width: '100%', fontFamily: 'monospace' }} />
           </div>
           <button className="profile-save-btn" style={{ padding: '6px 14px', fontSize: 12, flexShrink: 0 }} onClick={copyLink}>
             {copied ? <><Check size={14} /> Copied!</> : <><Copy size={14} /> Copy Link</>}
@@ -294,14 +318,14 @@ export function InviteEditorView() {
         </div>
       )}
 
-      <div style={editorStyles.grid}>
+      <div className="record-grid" style={editorStyles.grid}>
         <div style={editorStyles.leftColumn}>
           {/* Role Selector */}
           <div className="profile-card" style={editorStyles.card}>
             <h3 style={editorStyles.cardTitle}><Shield size={16} /> Role</h3>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
               {ROLES.map(r => (
-                <div
+                <button type="button" disabled={isUsed} aria-pressed={role === r.value}
                   key={r.value}
                   className={`role-option ${role === r.value ? 'selected' : ''} ${isUsed ? 'disabled' : ''}`}
                   style={{ color: r.color }}
@@ -312,7 +336,7 @@ export function InviteEditorView() {
                     <span style={{ fontWeight: role === r.value ? 600 : 400 }}>{r.label}</span>
                     <p style={{ fontSize: 12, color: 'var(--elmt-text-disabled)', margin: '1px 0 0' }}>{r.desc}</p>
                   </div>
-                </div>
+                </button>
               ))}
             </div>
           </div>
@@ -324,7 +348,7 @@ export function InviteEditorView() {
               {DEPARTMENTS.map(d => (
                 <button
                   key={d.key}
-                  className={`dept-chip ${departments[d.key] ? 'on' : ''}`}
+                  aria-pressed={!!(departments[d.key])} className={`dept-chip ${departments[d.key] ? 'on' : ''}`}
                   onClick={() => !isUsed && toggleDept(d.key)}
                   disabled={isUsed}
                 >
@@ -353,9 +377,10 @@ export function InviteEditorView() {
           {/* Expiry */}
           <div className="profile-card" style={editorStyles.card}>
             <h3 style={editorStyles.cardTitle}><Clock size={16} /> Expiration</h3>
+            <p style={editorStyles.fieldHint}>Local time · {Intl.DateTimeFormat().resolvedOptions().timeZone}</p>
             <input
               className="profile-input"
-              type="datetime-local"
+              type="datetime-local" aria-label="Expiration" required
               value={expiresAt}
               onChange={(e) => setExpiresAt(e.target.value)}
               readOnly={isUsed}
@@ -370,7 +395,7 @@ export function InviteEditorView() {
                 {teams.map(t => (
                   <button
                     key={t.id}
-                    className={`team-chip ${teamAccess.includes(t.id) ? 'selected' : ''}`}
+                    aria-pressed={!!(teamAccess.includes(t.id))} className={`team-chip ${teamAccess.includes(t.id) ? 'selected' : ''}`}
                     onClick={() => !isUsed && toggleTeam(t.id)}
                     disabled={isUsed}
                   >
@@ -400,11 +425,11 @@ export function InviteEditorView() {
               <>
                 <div style={{ marginBottom: 12 }}>
                   <p style={{ fontSize: 12, color: 'rgba(255,255,255,0.5)', marginBottom: 6 }}>Region</p>
-                  <div style={{ display: 'flex', gap: 6 }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                     {PUG_REGION_CHIPS.map((r) => (
                       <button
                         key={r.key}
-                        className={`team-chip ${pugRegion === r.key ? 'selected' : ''}`}
+                        aria-pressed={!!(pugRegion === r.key)} className={`team-chip ${pugRegion === r.key ? 'selected' : ''}`}
                         onClick={() => !isUsed && setPugRegion(r.key)}
                         disabled={isUsed}
                       >
@@ -420,7 +445,7 @@ export function InviteEditorView() {
                     {PUG_ROLES.map((r) => (
                       <button
                         key={r.key}
-                        className={`team-chip ${pugApprovedRoles.includes(r.key) ? 'selected' : ''}`}
+                        aria-pressed={!!(pugApprovedRoles.includes(r.key))} className={`team-chip ${pugApprovedRoles.includes(r.key) ? 'selected' : ''}`}
                         onClick={() => !isUsed && setPugApprovedRoles(prev =>
                           prev.includes(r.key) ? prev.filter(x => x !== r.key) : [...prev, r.key]
                         )}

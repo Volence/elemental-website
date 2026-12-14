@@ -1,3 +1,6 @@
+import { loadMapScores } from '@/lib/scrim-analytics/map-scores'
+import { Prisma } from '../../../../generated/prisma/client'
+import { finalStatsSql } from '@/lib/scrim-parser/final-stats'
 import { NextRequest, NextResponse } from 'next/server'
 import prisma from '@/lib/prisma'
 // groupKillsIntoFights replaced with inline batch query for performance
@@ -143,42 +146,7 @@ export async function GET(req: NextRequest) {
     }
 
     // ── 4. Get match info (teams, scores, map types) for all maps ──
-    type MapInfo = {
-      mapDataId: number
-      team1: string
-      team2: string
-      mapType: string | null
-      mapName: string | null
-      team1Score: number | null
-      team2Score: number | null
-      re_team1Score: number | null
-      re_team2Score: number | null
-      matchTime: number | null
-    }
-    const mapInfoRows = await prisma.$queryRaw<MapInfo[]>`
-      SELECT
-        ms."mapDataId" as "mapDataId",
-        ms.team_1_name as team1,
-        ms.team_2_name as team2,
-        ms.map_type as "mapType",
-        ms.map_name as "mapName",
-        me.team_1_score as "team1Score",
-        me.team_2_score as "team2Score",
-        re.team_1_score as "re_team1Score",
-        re.team_2_score as "re_team2Score",
-        COALESCE(me.match_time, re.match_time) as "matchTime"
-      FROM scrim_match_starts ms
-      LEFT JOIN scrim_match_ends me ON me."mapDataId" = ms."mapDataId"
-        AND me.round_number = (SELECT MAX(round_number) FROM scrim_match_ends WHERE "mapDataId" = ms."mapDataId")
-      LEFT JOIN scrim_round_ends re ON re."mapDataId" = ms."mapDataId"
-        AND re.round_number = (SELECT MAX(round_number) FROM scrim_round_ends WHERE "mapDataId" = ms."mapDataId")
-      WHERE ms."mapDataId" = ANY(${allMapDataIds}::int[])
-    `
-
-    const mapInfoMap = new Map<number, MapInfo>()
-    for (const row of mapInfoRows) {
-      mapInfoMap.set(row.mapDataId, row)
-    }
+    const mapInfoMap = await loadMapScores(allMapDataIds)
 
     // ── 5. Identify "our" team raw name per mapDataId ──
     // Majority vote over roster membership per (map, linked team): resilient to
@@ -278,8 +246,8 @@ export async function GET(req: NextRequest) {
           })
         : (ourTeam === info.team1 ? info.team2 : info.team1)
 
-      const t1 = info.team1Score ?? info.re_team1Score
-      const t2 = info.team2Score ?? info.re_team2Score
+      const t1 = info.team1Score
+      const t2 = info.team2Score
 
       let score: string | null = null
       let result: 'win' | 'loss' | 'draw' | null = null
@@ -306,7 +274,7 @@ export async function GET(req: NextRequest) {
     }
 
     // ── 6b. Apply range filter to mapResults ──
-    mapResults.sort((a, b) => b.scrimDate.getTime() - a.scrimDate.getTime())
+    mapResults.sort((a, b) => b.scrimDate.getTime() - a.scrimDate.getTime() || b.mapDataId - a.mapDataId)
     // Keep the unfiltered results for the recent-scrims list and all-time
     // counts, so scrims outside the range window don't render as 0-0-0.
     const allMapResults = [...mapResults]
@@ -381,33 +349,14 @@ export async function GET(req: NextRequest) {
       mapDataId: number
     }
     const playerStats = await prisma.$queryRaw<RawPlayerStat[]>`
-      SELECT
-        ps."personId",
-        ps.player_name,
-        ps.player_team,
-        ps.player_hero,
-        ps.eliminations,
-        ps.final_blows,
-        ps.deaths,
-        ps.hero_damage_dealt,
-        ps.healing_dealt,
-        ps.hero_time_played,
-        ps.all_damage_dealt,
-        ps.solo_kills,
-        ps.ultimates_earned,
-        ps.ultimates_used,
-        ps."mapDataId"
-      FROM scrim_player_stats ps
-      WHERE ps."mapDataId" = ANY(${filteredMapDataIds}::int[])
-        AND ps."personId" IS NOT NULL
-        AND ps.round_number = (
-          SELECT MAX(ps2.round_number)
-          FROM scrim_player_stats ps2
-          WHERE ps2."mapDataId" = ps."mapDataId"
-        )
-        AND ps."personId" IN (
-          SELECT tr.person_id FROM teams_roster tr WHERE tr."_parent_id" = ${teamId}
-        )
+      SELECT ps."personId", ps.player_name, ps.player_team, ps.player_hero, ps.eliminations,
+        ps.final_blows, ps.deaths, ps.hero_damage_dealt, ps.credited_healing AS healing_dealt,
+        ps.hero_time_played, ps.all_damage_dealt, ps.solo_kills, ps.ultimates_earned,
+        ps.ultimates_used, ps."mapDataId"
+      FROM (${finalStatsSql(Prisma.sql`
+        ps."mapDataId" = ANY(${filteredMapDataIds}::int[])
+        AND ps."personId" IN (SELECT tr.person_id FROM teams_roster tr WHERE tr."_parent_id" = ${teamId})
+      `)}) ps
     `
     // Pre-Season 5 Sombra counts as her own hero (see heroKeyAt)
     for (const ps of playerStats) {

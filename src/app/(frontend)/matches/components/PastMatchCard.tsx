@@ -1,5 +1,6 @@
 'use client'
 
+import { withOrgPrefix } from '@/utilities/teamName'
 import React from 'react'
 import Link from 'next/link'
 import { Calendar, Globe, Play, ExternalLink, Trophy } from 'lucide-react'
@@ -59,7 +60,7 @@ export function PastMatchCard({ match }: PastMatchCardProps) {
 
   const displayStatus = getMatchStatus(
     match.date as string,
-    (match.status as 'scheduled' | 'cancelled') || 'scheduled',
+    match.status || 'scheduled',
   )
 
   // Get tier colors based on league or team rating
@@ -76,10 +77,10 @@ export function PastMatchCard({ match }: PastMatchCardProps) {
 
       if (teamName && opponentName !== 'TBD') {
         title = isDualInternalMatch
-          ? `ELMT ${teamName} vs ELMT ${opponentName}`
-          : `ELMT ${teamName} vs ${opponentName}`
+          ? `${withOrgPrefix(teamName)} vs ${withOrgPrefix(opponentName)}`
+          : `${withOrgPrefix(teamName)} vs ${opponentName}`
       } else if (teamName) {
-        title = `ELMT ${teamName} vs TBD`
+        title = `${withOrgPrefix(teamName)} vs TBD`
       } else if (opponentName !== 'TBD') {
         title = `ELMT vs ${opponentName}`
       } else {
@@ -97,7 +98,7 @@ export function PastMatchCard({ match }: PastMatchCardProps) {
         if (vsIndex !== -1) {
           const afterVs = title.substring(vsIndex + 4).trim()
           if (afterVs === team2.name || afterVs.toLowerCase() === team2.name.toLowerCase()) {
-            title = title.substring(0, vsIndex + 4) + `ELMT ${team2.name}`
+            title = title.substring(0, vsIndex + 4) + withOrgPrefix(team2.name)
           }
         }
       }

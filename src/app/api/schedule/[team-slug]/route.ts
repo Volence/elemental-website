@@ -1,7 +1,11 @@
+import { calendarId, withCalendarWrite } from '@/lib/availability/calendar-write'
+import { availabilityRevision, calendarForViewer, hasResponded } from '@/lib/availability/merge-response'
 import { NextRequest, NextResponse } from 'next/server'
 import { getPayload } from 'payload'
 import configPromise from '@payload-config'
 import { resolveAccessForUser, canManageTeam } from '@/access'
+import { nowInTimezone } from '@/utilities/socialMediaDigest'
+import { calendarDateKeys, dateFromKey, nextWeekBounds, weekBounds } from '@/utilities/weeklyCalendars'
 import { authError } from '@/utilities/apiAuth'
 
 async function getDiscordIdentity(request: NextRequest, payload: any) {
@@ -64,15 +68,8 @@ export async function GET(
     const team = teamResult.docs[0] as any
 
     // Find active calendar scoped to current week
-    const now = new Date()
-    const dow = now.getDay()
-    const mon = new Date(now)
-    mon.setDate(now.getDate() - ((dow + 6) % 7))
-    mon.setHours(0, 0, 0, 0)
-    const sun = new Date(mon)
-    sun.setDate(mon.getDate() + 6)
-    const monStr = mon.toISOString().split('T')[0]
-    const sunStr = sun.toISOString().split('T')[0]
+    const local = nowInTimezone(team.scheduleTimezone || 'America/New_York')
+    const { monday, mondayStr: monStr, sundayStr: sunStr } = weekBounds(dateFromKey(local.dateKey))
 
     const calendarResult = await payload.find({
       collection: 'discord-polls' as any,
@@ -87,19 +84,13 @@ export async function GET(
       },
       limit: 1,
       sort: '-createdAt',
-      depth: 1,
+      depth: 0,
       overrideAccess: true,
     })
 
     const activeCalendar = calendarResult.docs[0] || null
 
-    // Check for next week's calendar (created on Friday+)
-    const nextMon = new Date(mon)
-    nextMon.setDate(mon.getDate() + 7)
-    const nextSun = new Date(nextMon)
-    nextSun.setDate(nextMon.getDate() + 6)
-    const nextMonStr = nextMon.toISOString().split('T')[0]
-    const nextSunStr = nextSun.toISOString().split('T')[0]
+    const { mondayStr: nextMonStr, sundayStr: nextSunStr } = nextWeekBounds(monday)
 
     const nextWeekResult = await payload.find({
       collection: 'discord-polls' as any,
@@ -114,7 +105,7 @@ export async function GET(
       },
       limit: 1,
       sort: '-createdAt',
-      depth: 1,
+      depth: 0,
       overrideAccess: true,
     })
 
@@ -134,7 +125,7 @@ export async function GET(
       overrideAccess: true,
     })
 
-    const today = new Date().toISOString().split('T')[0]
+    const today = local.dateKey
     const absenceResult = await payload.find({
       collection: 'absences',
       where: {
@@ -205,9 +196,9 @@ export async function GET(
         customRoles: team.customRoles,
         discordThreads: team.discordThreads || {},
       },
-      activeCalendar,
-      nextWeekCalendar,
-      recentSchedules: recentResult.docs,
+      activeCalendar: calendarForViewer(activeCalendar, isManager, discordUser?.id),
+      nextWeekCalendar: calendarForViewer(nextWeekCalendar, isManager, discordUser?.id),
+      recentSchedules: recentResult.docs.map(doc => calendarForViewer(doc, isManager, discordUser?.id)),
       absences: absenceResult.docs,
       authState: {
         isAuthenticated: !!discordUser,
@@ -217,6 +208,7 @@ export async function GET(
           avatar: discordUser.avatar,
         } : undefined,
         isManager,
+        canReadOpponents: !!discordUser && discordUser.access.departments.scouting !== 'none',
         isOnRoster,
         playerId,
       },
@@ -257,71 +249,28 @@ export async function PATCH(
 
     const isManagerUser = discordUser.access.canManagePeople || canManageTeam(discordUser.access, team.id)
 
-    if (body.action === 'saveSchedule') {
-      if (!isManagerUser) {
-        return authError(403, 'Only managers can save schedules')
+    const { action, discordId, scheduleRole, scheduleStatus, schedule } = body
+    if (action === 'saveSchedule') {
+      if (!isManagerUser) return authError(403, 'Only managers can save schedules')
+      if (!body.calendarId || !Array.isArray(schedule?.days) || !schedule.days.length) {
+        return NextResponse.json({ error: 'Missing calendar or schedule days' }, { status: 400 })
       }
-
-      const { calendarId, schedule } = body
-      if (!calendarId || !schedule) {
-        return NextResponse.json({ error: 'Missing calendarId or schedule' }, { status: 400 })
+    } else if (action === 'updateRole') {
+      if (discordUser.id !== discordId && !isManagerUser) return authError(403, 'Not authorized')
+      if (scheduleStatus !== undefined && !isManagerUser) return authError(403, 'Only managers can set player status')
+      if (typeof discordId !== 'string' || !discordId || (scheduleRole === undefined && scheduleStatus === undefined) ||
+        (scheduleRole !== undefined && typeof scheduleRole !== 'string') ||
+        (scheduleStatus !== undefined && !['main', 'tryout', 'sub', ''].includes(scheduleStatus))) {
+        return NextResponse.json({ error: 'Invalid role or player status' }, { status: 400 })
       }
-
-      const calendarDoc = await payload.findByID({
-        collection: 'discord-polls' as any,
-        id: calendarId,
-        depth: 0,
-        overrideAccess: true,
-      })
-      const responses = (calendarDoc as any).responses || []
-      const responseSnapshot: Record<string, Record<string, Record<string, string>>> = {}
-      for (const r of responses) {
-        if (r.discordId && r.selections) {
-          responseSnapshot[r.discordId] = r.selections
-        }
-      }
-
-      await payload.update({
-        collection: 'discord-polls' as any,
-        id: calendarId,
-        data: { schedule: { ...schedule, responseSnapshot } },
-        overrideAccess: true,
-      })
-
-      return NextResponse.json({ success: true })
-    }
-
-    if (body.action !== 'updateRole') {
+    } else {
       return NextResponse.json({ error: 'Unknown action' }, { status: 400 })
     }
 
-    const { discordId, scheduleRole, scheduleStatus, calendarId } = body
-    const isSelf = discordUser.id === discordId
-    if (!isSelf && !isManagerUser) {
-      return authError(403, 'Not authorized')
-    }
-    if (scheduleStatus !== undefined && !isManagerUser) {
-      return authError(403, 'Only managers can set player status')
-    }
-
-    let calendar: any = null
-    if (calendarId) {
-      calendar = await payload.findByID({
-        collection: 'discord-polls' as any,
-        id: calendarId,
-        depth: 0,
-        overrideAccess: true,
-      })
-    } else {
-      const now = new Date()
-      const dow = now.getDay()
-      const mon = new Date(now)
-      mon.setDate(now.getDate() - ((dow + 6) % 7))
-      mon.setHours(0, 0, 0, 0)
-      const sun = new Date(mon)
-      sun.setDate(mon.getDate() + 6)
-      const monStr = mon.toISOString().split('T')[0]
-      const sunStr = sun.toISOString().split('T')[0]
+    let id = calendarId(body.calendarId)
+    if (body.calendarId == null && action === 'updateRole') {
+      const local = nowInTimezone(team.scheduleTimezone || 'America/New_York')
+      const { mondayStr: monStr, sundayStr: sunStr } = weekBounds(dateFromKey(local.dateKey))
 
       const calendarResult = await payload.find({
         collection: 'discord-polls' as any,
@@ -339,59 +288,95 @@ export async function PATCH(
         depth: 0,
         overrideAccess: true,
       })
-      calendar = calendarResult.docs[0]
+      id = calendarResult.docs[0]?.id ?? null
     }
+    if (!id) return NextResponse.json({ error: 'Invalid calendar' }, { status: 400 })
 
-    if (!calendar) {
-      return NextResponse.json({ error: 'No active calendar' }, { status: 404 })
-    }
+    return await withCalendarWrite(payload, id, async req => {
+      const calendar = await payload.findByID({
+        collection: 'discord-polls', id, depth: 0, disableErrors: true, req,
+      })
+      if (!calendar || calendar.team !== team.id || calendar.scheduleType !== 'calendar') {
+        return NextResponse.json({ error: 'Calendar does not belong to this team' }, { status: 404 })
+      }
+      if (calendar.status !== 'active') {
+        return NextResponse.json({ error: 'This calendar is no longer active.' }, { status: 409 })
+      }
 
-    const responses = (calendar.responses || []) as any[]
+      const responses = (calendar.responses || []) as any[]
+      if (action === 'saveSchedule') {
+        const previous = calendar.schedule as { lastUpdated?: string } | null
+        if (body.expectedLastUpdated !== undefined && body.expectedLastUpdated !== (previous?.lastUpdated ?? null)) {
+          return NextResponse.json({ error: 'Another editor saved this lineup. Reload to review their changes before editing again.' }, { status: 409 })
+        }
+        if (body.expectedAvailability !== undefined && body.expectedAvailability !== availabilityRevision(responses)) {
+          return NextResponse.json({
+            availabilityChanged: true,
+            error: 'Player availability or roles changed. Review the latest responses in Availability, then save again. Your edits are still here.',
+          }, { status: 409 })
+        }
+        const dates = calendarDateKeys(calendar.dateRange?.start || '', calendar.dateRange?.end || '')
+        if (schedule.days.some((day: any) => !day?.date || !Array.isArray(day.blocks) ||
+          (day.isoDate && !dates.includes(day.isoDate)))) {
+          return NextResponse.json({ error: 'Check the lineup dates and blocks for this week.' }, { status: 400 })
+        }
+        const responseSnapshot = Object.fromEntries(responses.filter(hasResponded).map(r => [r.discordId, r.selections || {}]))
+        const lastUpdated = new Date().toISOString()
+        await payload.update({
+          collection: 'discord-polls', id, req,
+          data: { schedule: { days: schedule.days, lastUpdated, responseSnapshot } },
+        })
+        return NextResponse.json({ success: true, lastUpdated })
+      }
 
-    const responseIdx = responses.findIndex((r: any) => r.discordId === discordId)
-    if (responseIdx === -1) {
-      responses.push({ discordId, scheduleRole, scheduleStatus, selections: {} })
-    } else {
-      if (scheduleRole !== undefined) responses[responseIdx].scheduleRole = scheduleRole || undefined
-      if (scheduleStatus !== undefined) responses[responseIdx].scheduleStatus = scheduleStatus || undefined
-    }
+      const responseIdx = responses.findIndex((r: any) => r.discordId === discordId)
+      if (responseIdx === -1) {
+        responses.push({ discordId, scheduleRole, scheduleStatus, selections: {} })
+      } else {
+        if (scheduleRole !== undefined) responses[responseIdx].scheduleRole = scheduleRole || undefined
+        if (scheduleStatus !== undefined) responses[responseIdx].scheduleStatus = scheduleStatus || undefined
+      }
 
-    await payload.update({
-      collection: 'discord-polls' as any,
-      id: calendar.id,
-      data: { responses },
-      overrideAccess: true,
-    })
+      await payload.update({
+        collection: 'discord-polls' as any,
+        id: calendar.id,
+        data: { responses, responseCount: responses.filter(hasResponded).length },
+        req,
+        overrideAccess: true,
+      })
 
-    // Carry the chosen role forward: remember it per-team on the player's
-    // roster/subs entry so future weeks default to it. Only persist a real
-    // (non-empty) selection; clearing a week keeps the remembered default.
-    if (typeof scheduleRole === 'string' && scheduleRole) {
-      let touched = false
-      const applyTo = (entries: any[]) => {
-        for (const entry of entries || []) {
-          const personDiscordId =
-            typeof entry.person === 'object' ? entry.person?.discordId : undefined
-          if (personDiscordId === discordId && entry.lastScheduleRole !== scheduleRole) {
-            entry.lastScheduleRole = scheduleRole
-            touched = true
+      // Carry the chosen role forward: remember it per-team on the player's
+      // roster/subs entry so future weeks default to it. Only persist a real
+      // (non-empty) selection; clearing a week keeps the remembered default.
+      if (typeof scheduleRole === 'string' && scheduleRole) {
+        const currentTeam = await payload.findByID({ collection: 'teams', id: team.id, depth: 1, req })
+        let touched = false
+        const applyTo = (entries?: any[] | null) => {
+          for (const entry of entries || []) {
+            const personDiscordId =
+              typeof entry.person === 'object' ? entry.person?.discordId : undefined
+            if (personDiscordId === discordId && entry.lastScheduleRole !== scheduleRole) {
+              entry.lastScheduleRole = scheduleRole
+              touched = true
+            }
           }
         }
-      }
-      applyTo(team.roster)
-      applyTo(team.subs)
+        applyTo(currentTeam.roster)
+        applyTo(currentTeam.subs)
 
-      if (touched) {
-        await payload.update({
-          collection: 'teams',
-          id: team.id,
-          data: { roster: team.roster, subs: team.subs },
-          overrideAccess: true,
-        })
+        if (touched) {
+          await payload.update({
+            collection: 'teams',
+            req,
+            id: team.id,
+            data: { roster: currentTeam.roster, subs: currentTeam.subs },
+            overrideAccess: true,
+          })
+        }
       }
-    }
 
-    return NextResponse.json({ success: true })
+      return NextResponse.json({ success: true })
+    }, { rememberRoleForTeam: action === 'updateRole' && scheduleRole ? team.id : undefined })
   } catch (err) {
     console.error('[Schedule API] PATCH error:', err)
     return NextResponse.json({ error: 'Failed to update' }, { status: 500 })

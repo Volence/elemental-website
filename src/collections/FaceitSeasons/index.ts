@@ -412,7 +412,7 @@ export const FaceitSeasons: CollectionConfig = {
         if (data.faceitLeague) {
           const league = await req.payload.findByID({
             collection: 'faceit-leagues',
-            id: data.faceitLeague,
+            id: data.faceitLeague, req, depth: 0,
           })
           
           if (league) {
@@ -434,7 +434,8 @@ export const FaceitSeasons: CollectionConfig = {
       },
     ],
     afterChange: [
-      async ({ doc, previousDoc, operation }) => {
+      async ({ doc, previousDoc, operation, req }) => {
+        if (req.context?.skipFaceitCard) return doc
         // Skip on create - card will be created when team is first set up
         if (operation === 'create') return
         

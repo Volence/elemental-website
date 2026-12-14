@@ -2,6 +2,7 @@ import type { Metadata } from 'next'
 import { mergeOpenGraph } from '@/utilities/mergeOpenGraph'
 import React from 'react'
 import configPromise from '@payload-config'
+import { matchSearch } from '@/utilities/matchSearch'
 import { getPayload } from 'payload'
 import { MatchesSearchBar } from '@/components/MatchesSearchBar'
 import { MatchesHeader } from './components/MatchesHeader'
@@ -33,13 +34,12 @@ export default async function MatchesPage({
   const payload = await getPayload({ config: configPromise })
 
   const params = await searchParams
-  const currentPage = Math.max(1, parseInt(params.page || '1', 10))
-  const searchQuery = params.q?.toLowerCase() || ''
-
-  // Calculate the cutoff time: matches started more than 2 hours ago are "completed"
-  // This matches the getMatchStatus() logic
-  const twoHoursAgo = new Date()
-  twoHoursAgo.setHours(twoHoursAgo.getHours() - 2)
+  const page = Number(params.page)
+  let currentPage = Number.isSafeInteger(page) && page > 0 && page <= 1_000_000 ? page : 1
+  const searchQuery = typeof params.q === 'string' ? params.q.trim() : ''
+  const search = matchSearch(searchQuery)
+  const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000)
+  let failed = false
 
   // Get upcoming matches (not yet completed) - Only show matches marked for schedule
   // A match is "upcoming" or "live" if it hasn't been started more than 2 hours ago
@@ -55,7 +55,7 @@ export default async function MatchesPage({
             },
           },
           ...ON_BROADCAST_SCHEDULE,
-
+          ...search,
         ],
       },
       sort: 'date',
@@ -64,6 +64,7 @@ export default async function MatchesPage({
       overrideAccess: false,
     })
   } catch (error) {
+    failed = true
     console.error('Error fetching upcoming matches:', error)
     upcomingMatches = { docs: [], totalDocs: 0, page: 1, totalPages: 0 }
   }
@@ -71,30 +72,29 @@ export default async function MatchesPage({
   // Get past matches (completed - started more than 2 hours ago) with pagination
   let pastMatches
   try {
-    pastMatches = await payload.find({
+    const loadPage = (page: number) => payload.find({
       collection: 'matches',
       where: {
         and: [
-          {
-            date: {
-              less_than: twoHoursAgo.toISOString(),
-            },
-          },
-          {
-            'productionWorkflow.includeInSchedule': {
-              equals: true,
-            },
-          },
-
+          { or: [{ date: { less_than: twoHoursAgo.toISOString() } }, { status: { equals: 'complete' } }] },
+          { status: { not_equals: 'cancelled' } },
+          { 'productionWorkflow.includeInSchedule': { equals: true } },
+          ...search,
         ],
       },
-      sort: '-date', // Most recent first
+      sort: ['-date', '-id'],
       limit: PAST_MATCHES_PER_PAGE,
-      page: currentPage,
+      page,
       depth: 2,
       overrideAccess: false,
     })
+    pastMatches = await loadPage(currentPage)
+    if (currentPage > 1 && !pastMatches.docs.length) {
+      currentPage = 1
+      pastMatches = await loadPage(1)
+    }
   } catch (error) {
+    failed = true
     console.error('Error fetching past matches:', error)
     pastMatches = {
       docs: [],
@@ -106,27 +106,8 @@ export default async function MatchesPage({
     }
   }
 
-  // Filter matches based on search query
-  const filterMatches = (matchDocs: any[]) => {
-    if (!searchQuery) return matchDocs
-
-    return matchDocs.filter((match) => {
-      if (match.title?.toLowerCase().includes(searchQuery)) return true
-      if (match.opponent?.toLowerCase().includes(searchQuery)) return true
-
-      const team = match.team && typeof match.team === 'object' ? match.team : null
-      if (team?.name?.toLowerCase().includes(searchQuery)) return true
-      if (match.region?.toLowerCase().includes(searchQuery)) return true
-      if (match.league?.toLowerCase().includes(searchQuery)) return true
-      if (match.season?.toLowerCase().includes(searchQuery)) return true
-
-      return false
-    })
-  }
-
-  // Apply search filter
-  const filteredUpcoming = filterMatches(upcomingMatches.docs)
-  const filteredPast = filterMatches(pastMatches.docs)
+  const filteredUpcoming = upcomingMatches.docs
+  const filteredPast = pastMatches.docs
 
   // Check for live matches (happening right now - within 2 hours of start time)
   // This matches the getMatchStatus() logic used in MatchCard
@@ -164,7 +145,8 @@ export default async function MatchesPage({
         <ClientUpcomingMatches matches={filteredUpcoming} searchQuery={searchQuery} />
 
         {/* Show message when search returns no results in either section */}
-        {searchQuery && filteredUpcoming.length === 0 && filteredPast.length === 0 && (
+        {failed && <p role="alert">Some matches couldn’t be loaded. Refresh to try again.</p>}
+        {!failed && searchQuery && filteredUpcoming.length === 0 && filteredPast.length === 0 && (
           <NoResults searchQuery={searchQuery} />
         )}
 

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { matchDay } from '../utils/matchCommands'
 import {
   ActionRowBuilder,
   StringSelectMenuBuilder,
@@ -16,7 +18,7 @@ import {
   opponentName,
   type ScheduleMatch,
 } from '@/utilities/productionSchedulePost'
-import { STREAM_ANNOUNCE_PREFIX } from '../services/productionSchedulePost'
+import { readState, STREAM_ANNOUNCE_PREFIX } from '../services/productionSchedulePost'
 
 /**
  * The Announce buttons on the staff broadcast schedule post. Pressing one asks (privately)
@@ -37,6 +39,7 @@ async function loadSettings() {
   const listed: StreamChannel[] = (global?.streamChannels ?? []).filter((c: any) => c?.label && c?.url)
   return {
     payload,
+    state: readState(global),
     channels: listed.length > 0 ? listed : DEFAULT_STREAM_CHANNELS,
     pingRoleId: (global?.streamPingRoleId as string | null) || DEFAULT_STREAM_PING_ROLE_ID,
     announceChannelId: (global?.schedulePublicChannelId as string | null) || null,
@@ -53,37 +56,61 @@ async function isProductionStaff(payload: Awaited<ReturnType<typeof getPayload>>
     overrideAccess: true,
   })
   const person = found.docs[0] as any
-  if (!person) return false
+  if (!person || person.isInactive || person.mergedInto) return false
   const access = await resolveAccessForUser(payload, person)
   return !!access && (access.isAdmin || access.departments.production !== 'none')
 }
 
-function matchIdFrom(customId: string, prefix: string): number | null {
-  const id = Number(customId.slice(prefix.length))
-  return Number.isInteger(id) && id > 0 ? id : null
+// A menu can stay open across a schedule refresh or settings edit. Store
+// compact identities rather than array positions or long URLs in Discord.
+type Settings = Awaited<ReturnType<typeof loadSettings>>
+function fingerprint(...parts: unknown[]) {
+  return createHash('sha256').update(JSON.stringify(parts)).digest('base64url').slice(0, 16)
+}
+
+function menuId(messageId: string, match: ScheduleMatch, settings: Settings) {
+  const version = fingerprint(match.date, homeTeamName(match), opponentName(match),
+    settings.announceChannelId, settings.pingRoleId)
+  return `${STREAM_ANNOUNCE_PICK_PREFIX}${match.id}:${messageId}:${version}`
+}
+
+function streamId(stream: StreamChannel) {
+  return fingerprint(stream.label, stream.url)
+}
+
+async function currentMatch(settings: Settings, id: number, messageId: string) {
+  if (!settings.state.staffMessageIds.includes(messageId) || !settings.state.matchIds.includes(id)) return null
+  const match = await settings.payload.findByID({
+    collection: 'matches', id, depth: 1, overrideAccess: true, disableErrors: true,
+  })
+  const pw = match?.productionWorkflow
+  if (!match || match.status !== 'scheduled' || new Date(match.date) < matchDay().start ||
+    !pw?.includeInSchedule || pw.isArchived || !['partial', 'full'].includes(pw.coverageStatus ?? '')) return null
+  return match
 }
 
 export async function handleStreamAnnounceButton(interaction: ButtonInteraction): Promise<void> {
   await interaction.deferReply({ ephemeral: true })
-  const matchId = matchIdFrom(interaction.customId, STREAM_ANNOUNCE_PREFIX)
-  const { payload, channels } = await loadSettings()
+  const matchId = Number(interaction.customId.slice(STREAM_ANNOUNCE_PREFIX.length))
+  const settings = await loadSettings()
+  const { payload, channels } = settings
 
   if (!(await isProductionStaff(payload, interaction.user.id))) {
     await interaction.editReply('Only production staff can announce streams.')
     return
   }
-  const match = matchId ? await findMatch(payload, matchId) : null
+  const match = await currentMatch(settings, matchId, interaction.message.id)
   if (!match) {
-    await interaction.editReply('That match no longer exists.')
+    await interaction.editReply('This broadcast is no longer on the current schedule. Check the latest staff post.')
     return
   }
 
   const menu = new StringSelectMenuBuilder()
-    .setCustomId(`${STREAM_ANNOUNCE_PICK_PREFIX}${match.id}`)
+    .setCustomId(menuId(interaction.message.id, match, settings))
     .setPlaceholder('Which stream is it on?')
     .addOptions(
-      channels.slice(0, 25).map((c, i) =>
-        new StringSelectMenuOptionBuilder().setLabel(c.label.slice(0, 100)).setDescription(c.url.slice(0, 100)).setValue(String(i)),
+      Array.from(new Map(channels.map(c => [streamId(c), c])).values()).slice(0, 25).map(c =>
+        new StringSelectMenuOptionBuilder().setLabel(c.label.slice(0, 100)).setDescription(c.url.slice(0, 100)).setValue(streamId(c)),
       ),
     )
   await interaction.editReply({
@@ -94,17 +121,18 @@ export async function handleStreamAnnounceButton(interaction: ButtonInteraction)
 
 export async function handleStreamAnnouncePick(interaction: StringSelectMenuInteraction): Promise<void> {
   await interaction.deferUpdate()
-  const matchId = matchIdFrom(interaction.customId, STREAM_ANNOUNCE_PICK_PREFIX)
-  const { payload, channels, pingRoleId, announceChannelId } = await loadSettings()
+  const [id, messageId] = interaction.customId.slice(STREAM_ANNOUNCE_PICK_PREFIX.length).split(':')
+  const settings = await loadSettings()
+  const { payload, channels, pingRoleId, announceChannelId } = settings
 
   if (!(await isProductionStaff(payload, interaction.user.id))) {
     await interaction.editReply({ content: 'Only production staff can announce streams.', components: [] })
     return
   }
-  const stream = channels[Number(interaction.values[0])]
-  const match = matchId ? await findMatch(payload, matchId) : null
-  if (!stream || !match) {
-    await interaction.editReply({ content: 'That match or stream is gone. Press Announce again.', components: [] })
+  const stream = channels.find(c => streamId(c) === interaction.values[0])
+  const match = await currentMatch(settings, Number(id), messageId)
+  if (!stream || !match || menuId(messageId, match, settings) !== interaction.customId) {
+    await interaction.editReply({ content: 'The schedule or stream settings changed. Press Announce on the latest staff post.', components: [] })
     return
   }
   if (!announceChannelId) {
@@ -126,12 +154,4 @@ export async function handleStreamAnnouncePick(interaction: StringSelectMenuInte
   })
   console.log(`[StreamAnnounce] match ${match.id} on ${stream.label} by ${interaction.user.tag}`)
   await interaction.editReply({ content: `Posted: ${sent.url}`, components: [] })
-}
-
-async function findMatch(payload: Awaited<ReturnType<typeof getPayload>>, id: number): Promise<ScheduleMatch | null> {
-  try {
-    return (await payload.findByID({ collection: 'matches', id, depth: 1, overrideAccess: true })) as unknown as ScheduleMatch
-  } catch {
-    return null
-  }
 }

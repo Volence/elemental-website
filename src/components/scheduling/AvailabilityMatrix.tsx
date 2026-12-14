@@ -1,5 +1,9 @@
 'use client'
 
+import { hasResponded } from '@/lib/availability/merge-response'
+
+import { calendarDateKeys, toDateKey } from '@/utilities/weeklyCalendars'
+
 import React, { useState, useMemo, useEffect } from 'react'
 import { DiscordAvatar } from './DiscordAvatar'
 import { DialogA11y } from '@/admin-kit'
@@ -63,6 +67,21 @@ interface PlayerRow {
 }
 
 export function AvailabilityMatrix() {
+  const { viewedCalendar } = useSchedule()
+  if (!viewedCalendar) {
+    return (
+      <div className="avail-matrix avail-matrix--empty">
+        <Users size={28} />
+        <p>No active calendar to display team availability.</p>
+      </div>
+    )
+  }
+
+  return <CalendarMatrix key={viewedCalendar.id} />
+}
+
+function CalendarMatrix() {
+  const [updateError, setUpdateError] = useState(false)
   const { data, refreshData, viewedCalendar } = useSchedule()
   const { team, absences, authState } = data
   const [activeFilter, setActiveFilter] = useState<string>('all')
@@ -80,15 +99,6 @@ export function AvailabilityMatrix() {
 
   const roleOptions = useMemo(() => getRoleOptions(team), [team.rolePreset, team.customRoles])
 
-  if (!viewedCalendar) {
-    return (
-      <div className="avail-matrix avail-matrix--empty">
-        <Users size={28} />
-        <p>No active calendar to display team availability.</p>
-      </div>
-    )
-  }
-
   const scheduleBlocks = team.scheduleBlocks || []
   const fallbackSlots = scheduleBlocks.map((b: any) => ({
     id: b.id || `block_${b.startTime}`,
@@ -101,24 +111,14 @@ export function AvailabilityMatrix() {
   const responses = (viewedCalendar.responses || []) as any[]
 
   const dates = useMemo(() => {
-    if (!dateRange?.start || !dateRange?.end) return []
-    const start = new Date(dateRange.start)
-    const end = new Date(dateRange.end)
-    const days: string[] = []
-    const current = new Date(start)
-    while (current <= end) {
-      days.push(current.toISOString().split('T')[0])
-      current.setDate(current.getDate() + 1)
-    }
-    return days
+    return calendarDateKeys(dateRange.start, dateRange.end)
   }, [dateRange])
 
   const filteredSlots = useMemo(() => {
     if (activeFilter === 'all') return timeSlots
-    const block = scheduleBlocks.find((b: any) => b.label === activeFilter)
-    if (!block) return timeSlots
-    return timeSlots.filter((slot: any) => slot.startTime === block.startTime)
-  }, [activeFilter, timeSlots, scheduleBlocks])
+    const filtered = timeSlots.filter((slot: any) => slot.startTime === activeFilter)
+    return filtered.length ? filtered : timeSlots
+  }, [activeFilter, timeSlots])
 
   const absentDatesByPlayer = useMemo(() => {
     const map: Record<string, Set<string>> = {}
@@ -126,13 +126,7 @@ export function AvailabilityMatrix() {
       .filter((a: any) => a.type === 'absence')
       .forEach((a: any) => {
         if (!map[a.discordId]) map[a.discordId] = new Set()
-        const start = new Date(a.startDate)
-        const end = new Date(a.endDate)
-        const current = new Date(start)
-        while (current <= end) {
-          map[a.discordId].add(current.toISOString().split('T')[0])
-          current.setDate(current.getDate() + 1)
-        }
+        for (const key of calendarDateKeys(a.startDate, a.endDate)) map[a.discordId].add(key)
       })
     return map
   }, [absences])
@@ -159,7 +153,7 @@ export function AvailabilityMatrix() {
           isSub,
           // A manager setting a role creates a bare response record; only
           // count the player as responded once they have actually submitted.
-          responded: !!response && (!!response.respondedAt || Object.keys(response.selections || {}).length > 0),
+          responded: !!response && hasResponded(response),
           selections: response?.selections || {},
         })
       }
@@ -179,7 +173,7 @@ export function AvailabilityMatrix() {
           scheduleStatus: response.scheduleStatus || 'main',
           isOnRoster: false,
           isSub: false,
-          responded: true,
+          responded: hasResponded(response),
           selections: response.selections || {},
         })
       }
@@ -194,14 +188,16 @@ export function AvailabilityMatrix() {
       for (const slot of filteredSlots) {
         const key = `${date}-${slot.startTime}`
         counts[key] = playerRows.filter(p => {
+          if (absentDatesByPlayer[p.discordId]?.has(date)) return false
           const status = p.selections[date]?.[slot.startTime]
           return status === 'available' || status === 'maybe'
         }).length
       }
     }
     return counts
-  }, [dates, filteredSlots, playerRows])
+  }, [dates, filteredSlots, playerRows, absentDatesByPlayer])
 
+  const notes = authState.isManager ? responses.filter(r => r.notes?.trim()) : []
   const totalPlayers = playerRows.length
   const respondedCount = playerRows.filter(p => p.responded).length
   const notResponded = playerRows.filter(p => !p.responded)
@@ -223,31 +219,19 @@ export function AvailabilityMatrix() {
     return { abbrev: scheduleRole.length <= 4 ? scheduleRole.toUpperCase() : scheduleRole.slice(0, 3).toUpperCase(), color: '#94a3b8' }
   }
 
-  async function handleRoleUpdate(discordId: string, role: string) {
+  async function updatePlayer(discordId: string, change: { scheduleRole?: string; scheduleStatus?: string }) {
     setRoleModal(null)
+    setUpdateError(false)
     try {
       const res = await fetch(`/api/schedule/${team.slug}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'updateRole', discordId, scheduleRole: role, calendarId: viewedCalendar.id }),
+        body: JSON.stringify({ action: 'updateRole', discordId, ...change, calendarId: viewedCalendar.id }),
       })
-      if (res.ok) await refreshData()
-    } catch (err) {
-      console.error('Failed to update role:', err)
-    }
-  }
-
-  async function handleStatusUpdate(discordId: string, status: string) {
-    setRoleModal(null)
-    try {
-      const res = await fetch(`/api/schedule/${team.slug}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'updateRole', discordId, scheduleStatus: status, calendarId: viewedCalendar.id }),
-      })
-      if (res.ok) await refreshData()
-    } catch (err) {
-      console.error('Failed to update status:', err)
+      if (!res.ok) throw new Error('Player update failed')
+      await refreshData()
+    } catch {
+      setUpdateError(true)
     }
   }
 
@@ -255,7 +239,7 @@ export function AvailabilityMatrix() {
   useEffect(() => {
     if (!isMobile || dates.length === 0) return
     if (mobileDay && dates.includes(mobileDay)) return
-    const today = new Date().toISOString().split('T')[0]
+    const today = toDateKey(new Date())
     setMobileDay(dates.includes(today) ? today : dates[0])
   }, [isMobile, dates, mobileDay])
 
@@ -268,6 +252,7 @@ export function AvailabilityMatrix() {
 
   return (
     <div className="avail-matrix">
+      {updateError && <p role="alert">Could not save the player change. Open the player and try again.</p>}
       <div className="avail-matrix__header">
         <div className="avail-matrix__header-left">
           <Users size={20} />
@@ -278,7 +263,18 @@ export function AvailabilityMatrix() {
         </div>
       </div>
 
-      {scheduleBlocks.length > 1 && (
+      {notes.length > 0 && (
+        <details className="avail-matrix__notes">
+          <summary>Player notes ({notes.length})</summary>
+          {notes.map(r => (
+            <p key={r.discordId}>
+              <strong>{playerRows.find(p => p.discordId === r.discordId)?.name || r.discordUsername}</strong> {r.notes}
+            </p>
+          ))}
+        </details>
+      )}
+
+      {timeSlots.length > 1 && (
         <div className="avail-matrix__filters">
           <button
             className={`avail-matrix__filter-btn ${activeFilter === 'all' ? 'avail-matrix__filter-btn--active' : ''}`}
@@ -286,13 +282,13 @@ export function AvailabilityMatrix() {
           >
             All
           </button>
-          {scheduleBlocks.map((block: any) => (
+          {timeSlots.map((block: any) => (
             <button
-              key={block.label}
-              className={`avail-matrix__filter-btn ${activeFilter === block.label ? 'avail-matrix__filter-btn--active' : ''}`}
-              onClick={() => setActiveFilter(block.label)}
+              key={block.startTime}
+              className={`avail-matrix__filter-btn ${activeFilter === block.startTime ? 'avail-matrix__filter-btn--active' : ''}`}
+              onClick={() => setActiveFilter(block.startTime)}
             >
-              {block.label}
+              {block.label || block.startTime}
             </button>
           ))}
         </div>
@@ -301,7 +297,7 @@ export function AvailabilityMatrix() {
       {isMobile && dates.length > 1 && (
         <div className="avail-matrix__day-nav">
           {dates.map(date => {
-            const today = new Date().toISOString().split('T')[0]
+            const today = toDateKey(new Date())
             return (
               <button
                 key={date}
@@ -416,7 +412,7 @@ export function AvailabilityMatrix() {
                 <button
                   key={opt.label}
                   className={`avail-matrix__role-option ${roleModal.currentRole === opt.label ? 'avail-matrix__role-option--active' : ''}`}
-                  onClick={() => handleRoleUpdate(roleModal.discordId, opt.label)}
+                  onClick={() => updatePlayer(roleModal.discordId, { scheduleRole: opt.label })}
                 >
                   <span className="avail-matrix__role-option-dot" style={{ background: opt.color }} />
                   {opt.label}
@@ -426,7 +422,7 @@ export function AvailabilityMatrix() {
             {roleModal.currentRole && (
               <button
                 className="avail-matrix__role-option avail-matrix__role-option--clear"
-                onClick={() => handleRoleUpdate(roleModal.discordId, '')}
+                onClick={() => updatePlayer(roleModal.discordId, { scheduleRole: '' })}
               >
                 Clear Role
               </button>
@@ -440,7 +436,7 @@ export function AvailabilityMatrix() {
                     <button
                       key={s}
                       className={`avail-matrix__role-option ${roleModal.currentStatus === s ? 'avail-matrix__role-option--active' : ''}`}
-                      onClick={() => handleStatusUpdate(roleModal.discordId, s)}
+                      onClick={() => updatePlayer(roleModal.discordId, { scheduleStatus: s })}
                     >
                       <span className="avail-matrix__role-option-dot" style={{ background: s === 'main' ? '#00e5ff' : s === 'tryout' ? '#fbbf24' : '#94a3b8' }} />
                       {s === 'main' ? 'Main' : s === 'tryout' ? 'Tryout' : 'Sub'}

@@ -2,6 +2,7 @@ import type { Payload } from 'payload'
 import { discordTimestamp } from '@/discord/logging/format'
 import { isDateOnly, formatDueDate } from '@/utilities/taskDueDate'
 import { ensureDiscordClient } from '@/discord/bot'
+import { taskHref } from '@/components/UnifiedCalendar/range'
 import { DEPT_NAMES } from '@/components/WorkboardKanban/constants'
 
 /**
@@ -25,20 +26,8 @@ type TaskLike = {
   status?: string | null
 }
 
-const BOARD_URLS: Record<string, string> = {
-  graphics: '/admin/collections/graphics-anchor',
-  video: '/admin/collections/video-anchor',
-  events: '/admin/collections/events-anchor',
-  'social-media': '/admin/globals/social-media-settings?tab=workboard',
-  production: '/admin/globals/production-dashboard?tab=workboard',
-}
-
 export function taskBoardUrl(task: TaskLike): string {
-  const base = process.env.NEXT_PUBLIC_SERVER_URL || ''
-  const board = task.department ? BOARD_URLS[task.department] : undefined
-  return board
-    ? `${base}${board}${board.includes('?') ? '&' : '?'}task=${task.id}`
-    : `${base}/admin/collections/tasks/${task.id}`
+  return (process.env.NEXT_PUBLIC_SERVER_URL || '') + taskHref(task.department, task.id)
 }
 
 /** Date-only due dates read as a date; timed ones become Discord timestamps, so every reader sees their own zone. */
@@ -57,7 +46,7 @@ export function buildRequestCreatedMessage(task: TaskLike): string {
 }
 
 export function buildRequestCompletedMessage(task: TaskLike): string {
-  return `**${departmentLabel(task.department)}** completed your request: **${task.title ?? 'Untitled'}**. ${taskBoardUrl(task)}`
+  return `**${departmentLabel(task.department)}** completed your request: **${task.title ?? 'Untitled'}**. ${taskBoardUrl({ ...task, department: task.requestedByDepartment || task.department })}`
 }
 
 async function channelForDepartment(payload: Payload, department: string | null | undefined): Promise<string | null> {

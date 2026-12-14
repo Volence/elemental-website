@@ -1,3 +1,4 @@
+import { withKeyedLock } from './keyedLock'
 import type { Payload } from 'payload'
 import { DEFAULT_RELEASE_DAY } from './scheduleReleaseDay'
 
@@ -54,6 +55,17 @@ export function toDateKey(value: string | Date): string {
 export function dateFromKey(key: string): Date {
   const [y, m, d] = toDateKey(key).split('-').map(Number)
   return new Date(y, m - 1, d, 12, 0, 0, 0)
+}
+
+/** Calendar dates are day labels, even when Payload serializes them as midnight UTC. */
+export function calendarDateKeys(start: string, end: string): string[] {
+  if (!start || !end) return []
+  const last = dateFromKey(end)
+  const days: string[] = []
+  for (const day = dateFromKey(start); day <= last; day.setDate(day.getDate() + 1)) {
+    days.push(toDateKey(day))
+  }
+  return days
 }
 
 // Monday-based index (Mon=0 .. Sun=6), matching the Mon-Sun schedule week
@@ -193,9 +205,12 @@ export async function maintainTeamCalendars(payload: Payload, team: any, opts: M
     if (existing.docs.length > 0) {
       const cal = existing.docs[0] as any
       if (!opts.canWrite || teamBlocks.length === 0) return cal
-      // Keep the calendar's slots in step with the team's configured blocks
-      const currentKeys = (cal.timeSlots || []).map((s: any) => `${s.startTime}|${s.label}`).sort().join(',')
-      const teamKeys = teamBlocks.map((b: any) => `${b.startTime}|${b.label}`).sort().join(',')
+      // Once voting or scheduling begins, changing time keys would orphan
+      // existing responses or detach them from the saved lineup.
+      if (cal.timeSlots?.length && (cal.responses?.length || cal.schedule?.days?.length)) return cal
+      // Keep empty calendars in step with the team's configured blocks
+      const currentKeys = (cal.timeSlots || []).map((s: any) => `${s.startTime}|${s.endTime}|${s.label}`).sort().join(',')
+      const teamKeys = teamBlocks.map((b: any) => `${b.startTime}|${b.endTime}|${b.label}`).sort().join(',')
       if (currentKeys !== teamKeys) {
         const syncedSlots = slotsFromTeam()
         await payload.update({
@@ -238,7 +253,12 @@ export async function maintainTeamCalendars(payload: Payload, team: any, opts: M
     }
   }
 
-  const current = await ensureCalendar(bounds)
-  const next = opts.releaseNextWeek ? await ensureCalendar(nextWeekBounds(bounds.monday)) : null
+  // The release job and signed-in visitors can arrive together. Serialize the
+  // lookup and creation so they all see the same calendar ID.
+  const ensureWeek = (week: WeekBounds) => opts.canWrite
+    ? withKeyedLock(`calendar:${team.id}:${week.mondayStr}`, () => ensureCalendar(week))
+    : ensureCalendar(week)
+  const current = await ensureWeek(bounds)
+  const next = opts.releaseNextWeek ? await ensureWeek(nextWeekBounds(bounds.monday)) : null
   return { current, next, created, bounds }
 }

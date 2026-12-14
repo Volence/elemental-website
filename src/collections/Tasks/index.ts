@@ -1,6 +1,5 @@
 import type { CollectionConfig, Where } from 'payload'
-import { getPayload } from 'payload'
-import config from '@payload-config'
+import { APIError } from 'payload'
 import { staffManagerOrAbove, withAccess, DEPARTMENT_KEYS, type DepartmentKey, type ResolvedAccess } from '@/access'
 import { SOCIAL_POST_TYPES, SOCIAL_PLATFORMS } from '@/utilities/socialPostTypes'
 import { dueDateKey, localDateKey, weekBoundsFor } from '@/utilities/taskDueDate'
@@ -459,23 +458,55 @@ export const Tasks: CollectionConfig = {
   ],
   hooks: {
     beforeChange: [
-      async ({ data, operation, originalDoc }) => {
-        if (!data) return data
-        
-        // Auto-set completedAt when status changes to complete
-        if (data.status === 'complete' && !data.completedAt) {
-          data.completedAt = new Date().toISOString()
-        } else if (data.status !== 'complete') {
-          data.completedAt = null
+      async ({ data, originalDoc, req }) => {
+        const next = { ...originalDoc, ...data }
+        const now = new Date().toISOString()
+        data.completedAt = next.status === 'complete' ? originalDoc?.completedAt || now : null
+        data.archivedAt = next.archived ? originalDoc?.archivedAt || now : null
+
+        // Only the saved task can identify its managed event. Use the same Payload
+        // transaction so publishing cannot quietly fail after a successful save.
+        const linked = originalDoc?.linkedCalendarEvent
+        const eventId = typeof linked === 'object' ? linked?.id : linked
+        data.linkedCalendarEvent = eventId ?? null
+        const publish = next.department === 'events' && next.addToGlobalCalendar
+        if (!publish) {
+          data.addToGlobalCalendar = false
+          if (eventId && originalDoc?.addToGlobalCalendar) {
+            await req.payload.delete({ collection: 'global-calendar-events', id: eventId, req })
+            data.linkedCalendarEvent = null
+          }
+          return data
         }
-        
-        // Auto-set archivedAt when archived changes
-        if (data.archived && !originalDoc?.archived) {
-          data.archivedAt = new Date().toISOString()
-        } else if (!data.archived && originalDoc?.archived) {
-          data.archivedAt = null
+        if (!next.dueDate) throw new APIError('Choose a due date or turn off calendar publishing.', 400)
+        const titleChanged = next.title !== originalDoc?.title
+        const dateChanged = next.dueDate !== originalDoc?.dueDate
+        if (eventId && (titleChanged || dateChanged)) {
+          // Keep the event editor's description, region and Discord preference.
+          const changes: { title?: string; dateStart?: string; dateEnd?: string } = {}
+          if (titleChanged) changes.title = next.title
+          if (dateChanged) {
+            changes.dateStart = next.dueDate
+            const event = await req.payload.findByID({ collection: 'global-calendar-events', id: eventId, depth: 0, req })
+            if (event.dateEnd) {
+              const duration = Date.parse(event.dateEnd) - Date.parse(event.dateStart)
+              changes.dateEnd = new Date(Date.parse(next.dueDate) + duration).toISOString()
+            }
+          }
+          await req.payload.update({ collection: 'global-calendar-events', id: eventId, data: changes, req })
+        } else if (!eventId && !originalDoc?.addToGlobalCalendar) {
+          const event = await req.payload.create({
+            collection: 'global-calendar-events', req,
+            data: {
+              title: next.title, dateStart: next.dueDate, eventType: 'internal',
+              internalEventType: 'other', region: 'global', publishToDiscord: true,
+            },
+          })
+          data.linkedCalendarEvent = event.id
+        } else if (!eventId) {
+          // A calendar editor deleted this event. Never silently republish it.
+          data.addToGlobalCalendar = false
         }
-        
         return data
       },
     ],
@@ -551,84 +582,14 @@ export const Tasks: CollectionConfig = {
           }
         })
       },
-      async ({ doc, previousDoc, req, operation, context }) => {
-        // Skip if this update was triggered by our own sync to avoid infinite loop
-        if (context?.skipCalendarSync) return
-        
-        // Sync with GlobalCalendarEvents when addToGlobalCalendar changes
-        if (!doc) return
-        
-        const wasOnCalendar = previousDoc?.addToGlobalCalendar === true
-        const isOnCalendar = doc.addToGlobalCalendar === true
-        
-        // Only sync if calendar status changed or relevant fields changed
-        const needsSync = wasOnCalendar !== isOnCalendar || 
-          (isOnCalendar && (
-            doc.title !== previousDoc?.title ||
-            doc.dueDate !== previousDoc?.dueDate ||
-            doc.department !== previousDoc?.department
-          ))
-        
-        if (!needsSync) return
-        
-        // Run sync in background (non-blocking) to prevent save from hanging
-        // Get standalone payload instance since request may have ended by the time this runs
-        const taskId = doc.id
-        const taskTitle = doc.title
-        const taskDueDate = doc.dueDate
-        const existingEventId = doc.linkedCalendarEvent
-        const prevEventId = previousDoc?.linkedCalendarEvent
-        
-        setImmediate(async () => {
-          try {
-            // Get fresh payload instance for background operation
-            const payload = await getPayload({ config })
-            
-            if (isOnCalendar && taskDueDate) {
-              const calendarData = {
-                title: taskTitle,
-                eventType: 'internal' as const,
-                internalEventType: 'other' as const,
-                region: 'global' as const,
-                dateStart: taskDueDate,
-                publishToDiscord: true,
-              }
-              
-              if (existingEventId) {
-                // Update existing
-                await payload.update({
-                  collection: 'global-calendar-events',
-                  id: existingEventId,
-                  data: calendarData,
-                })
-              } else {
-                // Create new and link back
-                const newEvent = await payload.create({
-                  collection: 'global-calendar-events',
-                  data: calendarData,
-                })
-                
-                // Update task with link to calendar event
-                await payload.update({
-                  collection: 'tasks',
-                  id: taskId,
-                  data: {
-                    linkedCalendarEvent: newEvent.id,
-                  },
-                  context: { skipCalendarSync: true },
-                })
-              }
-            } else if (wasOnCalendar && !isOnCalendar && prevEventId) {
-              // Remove from calendar
-              await payload.delete({
-                collection: 'global-calendar-events',
-                id: prevEventId,
-              })
-            }
-          } catch (error) {
-            console.error('[Tasks] Error syncing to GlobalCalendarEvents:', error)
-          }
-        })
+    ],
+    afterDelete: [
+      async ({ doc, req }) => {
+        const linked = doc.linkedCalendarEvent
+        const id = typeof linked === 'object' ? linked?.id : linked
+        if (doc.addToGlobalCalendar && id) {
+          await req.payload.delete({ collection: 'global-calendar-events', id, req })
+        }
       },
     ],
   },

@@ -1,6 +1,10 @@
 'use client'
 
-import React, { useState, useEffect } from 'react'
+import { formatScrimDate } from '@/components/ScrimShared/date'
+
+import Link from 'next/link'
+import { useStats } from '@/components/ScrimShared/useStats'
+import React, { useState } from 'react'
 import { AdminTabs } from '@/admin-kit'
 import { Loader2, AlertCircle, ArrowLeft } from 'lucide-react'
 import RangeFilter, { type RangeValue } from '@/components/RangeFilter'
@@ -108,9 +112,6 @@ function formatTime(seconds: number): string {
   const s = Math.round(seconds % 60)
   return `${m}:${String(s).padStart(2, '0')}`
 }
-function formatDate(iso: string): string {
-  return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
-}
 
 const CONFIDENCE_COLORS: Record<string, string> = {
   high: GREEN, medium: CYAN, low: AMBER, insufficient: RED,
@@ -139,9 +140,6 @@ function ConfidenceBadge({ meta }: { meta: ConfidenceMetadata }) {
 
 // ── Main Component ──
 export default function ScrimTeamDetailView() {
-  const [data, setData] = useState<TeamData | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
   // Sub-tab and range live in the URL so Back works and views are linkable
   const [tabParam] = useUrlParamState('tab', 'overview')
   const tab = (TABS.some((t) => t.id === tabParam) ? tabParam : 'overview') as TabId
@@ -149,20 +147,14 @@ export default function ScrimTeamDetailView() {
   const range = rangeParam as RangeValue
   const setRange = (r: RangeValue) => setRangeParam(r)
 
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search)
-    const teamId = params.get('teamId')
-    if (!teamId) { setError('No teamId specified'); setLoading(false); return }
-
-    fetch(`/api/scrim-team-stats?teamId=${teamId}&range=${range}`)
-      .then(r => { if (!r.ok) throw new Error('Failed to load'); return r.json() })
-      .then(d => setData(d))
-      .catch(e => setError(e.message))
-      .finally(() => setLoading(false))
-  }, [range])
+  const [teamId] = useUrlParamState('teamId', '')
+  const { data, error, loading, retry } = useStats<TeamData>(
+    teamId ? `/api/scrim-team-stats?${new URLSearchParams({ teamId, range })}` : null,
+  )
+  if (!teamId) return <ErrorCard message="Select a team to view stats." backHref="/admin/scrim-teams" backLabel="Back to Teams" />
 
   if (loading) return <><ScrimAnalyticsTabs activeTab="teams" /><LoadingCard message="Loading team stats…" /></>
-  if (error) return <><ScrimAnalyticsTabs activeTab="teams" /><ErrorCard message={error} backHref="/admin/scrim-teams" backLabel="Back to Teams" /></>
+  if (error) return <><ScrimAnalyticsTabs activeTab="teams" /><ErrorCard message={error} backHref="/admin/scrim-teams" backLabel="Back to Teams" /><button className="kit-btn" onClick={retry}>Retry</button></>
   if (!data) return null
 
   return (
@@ -178,7 +170,7 @@ export default function ScrimTeamDetailView() {
         ]} />
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
           <div>
-            <a href="/admin/scrim-teams" className="scrim-detail__back-link"><ArrowLeft size={12} /> Back to Teams</a>
+            <Link href="/admin/scrim-teams" className="scrim-detail__back-link"><ArrowLeft size={12} /> Back to Teams</Link>
             <h1 className="scrim-page__title">{data.teamName}</h1>
             <p className="scrim-detail__player-meta">
               {data.totalScrims} scrim{data.totalScrims !== 1 ? 's' : ''} · {data.totalMaps} map{data.totalMaps !== 1 ? 's' : ''}
@@ -268,7 +260,7 @@ function OverviewTab({ data }: { data: TeamData }) {
               <a key={s.id} href={href} style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '10px 12px', background: BG_BASE, borderRadius: '8px', textDecoration: 'none', cursor: 'pointer', transition: 'background 0.15s' }} onMouseEnter={e => (e.currentTarget.style.background = BG_CARD_HOVER)} onMouseLeave={e => (e.currentTarget.style.background = BG_BASE)}>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ color: TEXT_PRIMARY, fontSize: '13px', fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{s.name}</div>
-                  <div style={{ color: TEXT_DIM, fontSize: '12px' }}>{formatDate(s.date)}</div>
+                  <div style={{ color: TEXT_DIM, fontSize: '12px' }}>{formatScrimDate(s.date)}</div>
                 </div>
                 <div style={{ color: TEXT_SECONDARY, fontSize: '13px', fontWeight: 600 }}>{s.record.wins}-{s.record.losses}-{s.record.draws}</div>
                 <div style={{ display: 'flex', gap: '3px' }}>
@@ -586,7 +578,7 @@ function OpponentsTab({ data }: { data: TeamData }) {
                 <span style={{ color: o.winRate >= 50 ? GREEN : RED, fontWeight: 600 }}>{o.winRate}%</span>
               </td>
               <td className="scrim-detail__map-td scrim-detail__map-td--stat">{o.wins}-{o.losses}-{o.draws}</td>
-              <td className="scrim-detail__map-td scrim-detail__map-td--stat scrim-detail__map-td--date">{o.lastPlayed ? formatDate(o.lastPlayed) : '-'}</td>
+              <td className="scrim-detail__map-td scrim-detail__map-td--stat scrim-detail__map-td--date">{o.lastPlayed ? formatScrimDate(o.lastPlayed) : '-'}</td>
             </tr>
           ))}
         </tbody>
@@ -630,7 +622,7 @@ function TrendsTab({ data }: { data: TeamData }) {
       <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', marginBottom: '12px' }}>
         {trends.recentForm.slice(0, formCount).map((f, i) => {
           const c = f.result ? RESULT_COLORS[f.result] : null
-          return <span key={i} title={`${f.mapName} vs ${f.opponent}: ${f.score ?? '?'} (${formatDate(f.date)})`} style={{ width: '28px', height: '28px', borderRadius: '6px', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '12px', fontWeight: 700, background: c?.bg ?? `${TEXT_DIM}22`, color: c?.text ?? TEXT_DIM, cursor: 'default' }}>{c?.label ?? '?'}</span>
+          return <span key={i} title={`${f.mapName} vs ${f.opponent}: ${f.score ?? '?'} (${formatScrimDate(f.date)})`} style={{ width: '28px', height: '28px', borderRadius: '6px', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '12px', fontWeight: 700, background: c?.bg ?? `${TEXT_DIM}22`, color: c?.text ?? TEXT_DIM, cursor: 'default' }}>{c?.label ?? '?'}</span>
         })}
       </div>
       {/* Form summary */}

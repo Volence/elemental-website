@@ -1,6 +1,7 @@
 'use client'
 
 import React, { useState, useMemo, useRef } from 'react'
+import { getSlotPlayerIds } from '@/components/scheduling/lineup-roles'
 import { DialogA11y } from '@/admin-kit'
 import { X } from 'lucide-react'
 import { ReminderButton } from './ReminderButton'
@@ -23,16 +24,16 @@ const getRoleColor = (role: string) => ROLE_COLORS[role] || '#94a3b8'
 
 interface GridViewProps {
   schedule: ScheduleData
-  roles: string[]
   teamMembers: Array<{ id: string; username: string; displayName: string }>
   opponentTeams: Array<{ id: number; name: string }>
   maps: Array<{ id: number; name: string }>
   votes: VoteData[] | null
   discordNameMap: Record<string, string>
+  discordToPersonId: Map<string, string>
   getAssignedPlayerIds: (dayIdx: number, blockIdx: number) => Set<string>
   getPlayerSlotAvailability: (dayDate: string, blockTime: string, playerId: string) => 'available' | 'maybe' | null
   onAssignSlot: (dayIdx: number, blockIdx: number, slotIdx: number, playerId: string | null) => void
-  onToggleDay: (dayIdx: number) => void
+  onToggleRoster: (dayIdx: number) => void
   onUpdateBlockTime: (dayIdx: number, blockIdx: number, time: string) => void
   onUpdateBlockScrim: (dayIdx: number, blockIdx: number, field: keyof NonNullable<TimeBlock['scrim']>, value: string | boolean | number | null) => void
   onSetBlockActivity: (dayIdx: number, blockIdx: number, activity: string) => void
@@ -51,9 +52,9 @@ interface DropdownState {
 }
 
 export function GridView({
-  schedule, roles, teamMembers, opponentTeams, maps, votes, discordNameMap,
+  schedule, teamMembers, opponentTeams, maps, votes, discordNameMap, discordToPersonId,
   getAssignedPlayerIds, getPlayerSlotAvailability,
-  onAssignSlot, onToggleDay, onUpdateBlockTime, onUpdateBlockScrim,
+  onAssignSlot, onToggleRoster, onUpdateBlockTime, onUpdateBlockScrim,
   onSetBlockActivity, onToggleSlotRinger, onUpdateRingerName,
   onMarkBlockReminderPosted, onUpdateBlockOutcome,
 }: GridViewProps) {
@@ -87,25 +88,51 @@ export function GridView({
     return groups
   }, [columns])
 
+  // Line up the nth occurrence of a role across blocks. Generic rosters have
+  // two DPS and two Supports, and older schedules can have additional seats.
+  const roleRows = useMemo(() => {
+    const rows = new Map<string, { role: string; number: number; indices: number[] }>()
+    const totals = new Map<string, number>()
+    columns.forEach(({ dayIdx, blockIdx }, column) => {
+      const seen = new Map<string, number>()
+      schedule.days[dayIdx].blocks[blockIdx].slots.forEach((slot, index) => {
+        const role = slot.isTrial ? `Trial ${slot.role}` : slot.role
+        const number = (seen.get(role) ?? 0) + 1
+        seen.set(role, number)
+        totals.set(role, Math.max(totals.get(role) ?? 0, number))
+        const key = JSON.stringify([role, number])
+        const row = rows.get(key) ?? { role, number, indices: [] as number[] }
+        row.indices[column] = index
+        rows.set(key, row)
+      })
+    })
+    return [...rows].map(([key, row]) => ({
+      ...row, key, label: totals.get(row.role) === 1 ? row.role : `${row.role} ${row.number}`,
+    }))
+  }, [columns, schedule.days])
+
+  const personId = (id: string) => discordToPersonId.get(id) || id
+
   const getPlayerName = (playerId: string | null): string => {
     if (!playerId) return ''
-    const member = teamMembers.find(m => m.id === playerId)
+    const member = teamMembers.find(m => m.id === personId(playerId))
     if (member) return member.displayName || member.username
     if (discordNameMap[playerId]) return discordNameMap[playerId]
     return playerId
   }
 
-  const getAvailPlayersForDay = (dayDate: string, useAll: boolean) => {
+  const getAvailPlayersForDay = (dayDate: string, time: string, useAll: boolean) => {
     if (useAll) return teamMembers
     if (!votes) return []
-    const day = votes.find(v => v.date === dayDate)
-    return day?.voters || []
+    const day = votes.find(v => v.isoDate === dayDate || v.date === dayDate)
+    if (day?.timeSlots?.length) return day.timeSlots.find(slot => slot.startTime === time || slot.time === time)?.voters ?? []
+    return day?.voters ?? []
   }
 
   if (columns.length === 0) {
     return (
       <div className="se-grid__empty-state">
-        Enable some days above to start building the schedule
+        Choose at least one day above to show the roster.
       </div>
     )
   }
@@ -128,11 +155,14 @@ export function GridView({
                     className={`se-grid__day-header ${i > 0 ? 'se-grid__day-header--divider' : ''}`}
                     colSpan={group.colSpan}
                   >
-                    <label className="se-grid__day-check" onClick={e => e.stopPropagation()}>
-                      <input type="checkbox" checked={day.enabled} onChange={() => onToggleDay(group.dayIdx)} />
-                    </label>
                     <span className="se-grid__day-name">{dayName}</span>
                     <span className="se-grid__day-date">{dateRest}</span>
+                    {!!votes?.length && (
+                      <label className="se-grid__day-check">
+                        <input type="checkbox" checked={!!day.useAllMembers} onChange={() => onToggleRoster(group.dayIdx)} />
+                        Full roster
+                      </label>
+                    )}
                   </th>
                 )
               })}
@@ -148,6 +178,7 @@ export function GridView({
                     <input
                       type="text"
                       className="se-grid__time-input"
+                      aria-label={`Time for ${col.date}, block ${col.blockIdx + 1}`}
                       value={block.time}
                       onChange={e => onUpdateBlockTime(col.dayIdx, col.blockIdx, e.target.value)}
                     />
@@ -157,16 +188,16 @@ export function GridView({
             </tr>
           </thead>
           <tbody>
-            {roles.map(role => {
+            {roleRows.map(({ key, role, label, indices }) => {
               const color = getRoleColor(role)
               return (
-                <tr key={role} className="se-grid__role-row">
+                <tr key={key} className="se-grid__role-row">
                   <td className="se-grid__role-label" style={{ borderLeftColor: color }}>
-                    <span style={{ color }}>{role}</span>
+                    <span style={{ color }}>{label}</span>
                   </td>
                   {columns.map((col, ci) => {
                     const block = schedule.days[col.dayIdx].blocks[col.blockIdx]
-                    const slotIdx = block.slots.findIndex(s => s.role === role)
+                    const slotIdx = indices[ci] ?? -1
                     const slot = slotIdx >= 0 ? block.slots[slotIdx] : null
 
                     if (!slot || slotIdx < 0) {
@@ -174,10 +205,10 @@ export function GridView({
                     }
 
                     let cellContent: React.ReactNode
-                    if (slot.isRinger && slot.ringerName) {
-                      cellContent = <span className="se-grid__chip se-grid__chip--ringer">{slot.ringerName} (R)</span>
-                    } else if (slot.playerId) {
-                      cellContent = <span className="se-grid__chip se-grid__chip--assigned" style={{ borderColor: color }}>{getPlayerName(slot.playerId)}</span>
+                    if (slot.isRinger) {
+                      cellContent = <span className="se-grid__chip se-grid__chip--ringer">{slot.ringerName || 'Ringer Needed'} (R)</span>
+                    } else if (getSlotPlayerIds(slot).length) {
+                      cellContent = <span className="se-grid__chip se-grid__chip--assigned" style={{ borderColor: color }}>{getSlotPlayerIds(slot).map(getPlayerName).join(', ')}</span>
                     } else {
                       cellContent = <span className="se-grid__empty-cell">-</span>
                     }
@@ -186,12 +217,18 @@ export function GridView({
                       <td
                         key={ci}
                         className={`se-grid__cell ${col.isFirstOfDay && ci > 0 ? 'se-grid__cell--day-start' : ''}`}
-                        onClick={e => {
-                          const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
-                          setOpenDropdown({ dayIdx: col.dayIdx, blockIdx: col.blockIdx, slotIdx, rowType: 'role', rect: { top: r.bottom, left: r.left + r.width / 2 } })
-                        }}
                       >
-                        {cellContent}
+                        <button
+                          type="button"
+                          className="se-grid__pick-player"
+                          aria-label={`Assign ${label} on ${col.date} at ${col.time}`}
+                          onClick={e => {
+                            const r = e.currentTarget.getBoundingClientRect()
+                            setOpenDropdown({ dayIdx: col.dayIdx, blockIdx: col.blockIdx, slotIdx, rowType: 'role', rect: { top: r.bottom, left: r.left + r.width / 2 } })
+                          }}
+                        >
+                          {cellContent}
+                        </button>
                       </td>
                     )
                   })}
@@ -287,7 +324,10 @@ export function GridView({
           <div
             ref={dropdownRef}
             className="se-grid__dropdown"
-            style={{ top: openDropdown.rect.top, left: openDropdown.rect.left }}
+            style={{
+              top: Math.max(8, Math.min(openDropdown.rect.top, window.innerHeight - 308)),
+              left: Math.max(118, Math.min(openDropdown.rect.left, window.innerWidth - 118)),
+            }}
             onClick={e => e.stopPropagation()}
           >
             {openDropdown.rowType === 'role' && (() => {
@@ -296,37 +336,48 @@ export function GridView({
               const slot = block?.slots[openDropdown.slotIdx]
               if (!slot) return null
               const assignedIds = getAssignedPlayerIds(openDropdown.dayIdx, openDropdown.blockIdx)
-              const rawPlayers = getAvailPlayersForDay(day.date, day.useAllMembers || false)
-              const players = rawPlayers.filter((p, i, arr) => arr.findIndex(x => x.id === p.id) === i)
-              const filtered = players.filter(p => !assignedIds.has(p.id) || p.id === slot.playerId)
+              const rawPlayers = getAvailPlayersForDay(day.isoDate || day.date, block.startTime || block.time, !!day.useAllMembers || !votes?.length)
+              // Saved slots may use site IDs while calendar votes use Discord IDs.
+              const current = new Set(getSlotPlayerIds(slot).map(personId))
+              const players = rawPlayers.filter((p, i, arr) => arr.findIndex(x => personId(x.id) === personId(p.id)) === i)
+              const filtered = players.filter(p => !assignedIds.has(p.id) || current.has(personId(p.id)))
 
               return (
                 <div className="se-grid__dropdown-scroll">
-                  {(slot.playerId || slot.isRinger) && (
-                    <button
+                  {slot.isRinger && (
+                    <input aria-label="Ringer name" placeholder="Ringer name" value={slot.ringerName ?? ''}
+                      onChange={e => onUpdateRingerName(openDropdown.dayIdx, openDropdown.blockIdx, openDropdown.slotIdx, e.target.value)} />
+                  )}
+                  {!filtered.length && !slot.isRinger && (
+                    <p>{day.useAllMembers || !votes?.length ? 'No unassigned players.' : 'No volunteers left for this time. Try Full roster.'}</p>
+                  )}
+                  {getSlotPlayerIds(slot).length > 1 && <p>Choosing a player will replace everyone in this slot.</p>}
+                  {(getSlotPlayerIds(slot).length > 0 || slot.isRinger) && (
+                    <button type="button"
                       className="se-grid__dropdown-item se-grid__dropdown-item--clear"
                       onClick={() => { onAssignSlot(openDropdown.dayIdx, openDropdown.blockIdx, openDropdown.slotIdx, null); setOpenDropdown(null) }}
                     >Clear</button>
                   )}
                   {filtered.map(player => {
-                    const isActive = player.id === slot.playerId
-                    const avail = getPlayerSlotAvailability(day.date, block.time, player.id)
+                    const isActive = current.has(personId(player.id))
+                    const avail = getPlayerSlotAvailability(day.isoDate || day.date, block.startTime || block.time, player.id)
                     return (
-                      <button
+                      <button type="button"
                         key={player.id}
                         className={`se-grid__dropdown-item ${isActive ? 'se-grid__dropdown-item--active' : ''}`}
-                        onClick={() => { onAssignSlot(openDropdown.dayIdx, openDropdown.blockIdx, openDropdown.slotIdx, player.id); setOpenDropdown(null) }}
+                        onClick={() => { onAssignSlot(openDropdown.dayIdx, openDropdown.blockIdx, openDropdown.slotIdx, personId(player.id)); setOpenDropdown(null) }}
                       >
                         {avail === 'available' && <span className="se-grid__avail-dot" />}
                         {avail === 'maybe' && <span className="se-grid__avail-dot se-grid__avail-dot--maybe" />}
                         {player.displayName || player.username}
+                        {avail && <small>{avail === 'maybe' ? 'Maybe' : 'Available'}</small>}
                       </button>
                     )
                   })}
                   <div className="se-grid__dropdown-divider" />
-                  <button
+                  <button type="button"
                     className="se-grid__dropdown-item se-grid__dropdown-item--ringer"
-                    onClick={() => { onToggleSlotRinger(openDropdown.dayIdx, openDropdown.blockIdx, openDropdown.slotIdx); setOpenDropdown(null) }}
+                    onClick={() => { onToggleSlotRinger(openDropdown.dayIdx, openDropdown.blockIdx, openDropdown.slotIdx); if (slot.isRinger) setOpenDropdown(null) }}
                   >
                     {slot.isRinger ? 'Switch to Player' : 'Mark as Ringer'}
                   </button>
@@ -340,7 +391,7 @@ export function GridView({
               return (
                 <>
                   {ACTIVITY_TYPES.map(opt => (
-                    <button
+                    <button type="button"
                       key={opt.value}
                       className={`se-grid__dropdown-item ${currentActivity === opt.value ? 'se-grid__dropdown-item--active' : ''}`}
                       onClick={() => { onSetBlockActivity(openDropdown.dayIdx, openDropdown.blockIdx, opt.value); setOpenDropdown(null) }}
@@ -453,6 +504,8 @@ export function GridView({
                   <ReminderButton
                     dayDate={day.date}
                     blockTime={block.time}
+                    blockId={block.id}
+                    expectedLastUpdated={schedule.lastUpdated ?? null}
                     activityLabel={getActivityLabel(modalActivity)}
                     hasOpponent={!isOpponentActivity || Boolean(scrim.opponent)}
                     reminderPosted={block.reminderPosted}
@@ -513,7 +566,7 @@ export function GridView({
               <div className="se-grid__scrim-modal-header">
                 <h3>Scrim Outcome</h3>
                 <span>vs {opponentName} - {day.date} {block.time}</span>
-                <button onClick={() => setOutcomeModal(null)}><X size={16} /></button>
+                <button type="button" onClick={() => setOutcomeModal(null)}><X size={16} /></button>
               </div>
               <div className="se-grid__scrim-modal-body">
                 <div className="se-grid__scrim-field">

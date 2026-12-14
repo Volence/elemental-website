@@ -1,5 +1,6 @@
 'use client'
 
+import { dateFromKey } from '@/utilities/weeklyCalendars'
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { CalendarRange, Plus } from 'lucide-react'
@@ -7,7 +8,8 @@ import { useAccess } from '@/access/useAccess'
 import {
   AdminPage,
   AdminPageHeader,
-  AdminTable,
+  PagedAdminTable,
+  fetchAllDocs,
   Badge,
   ErrorState,
   SearchInput,
@@ -15,7 +17,7 @@ import {
   formatDate,
   formatNumber,
   formatRelative,
-  useUrlParamState,
+  useListFilter,
 } from '@/admin-kit'
 import type { AdminTableColumn, BadgeTone } from '@/admin-kit'
 
@@ -52,23 +54,15 @@ export default function SchedulesListView() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
-  const [search, setSearch] = useUrlParamState('q', '')
-  const [status, setStatus] = useUrlParamState('status', 'open')
-  const [team, setTeam] = useUrlParamState('team', 'all')
-  const [mineParam, setMine] = useUrlParamState('mine', '0')
-
+  const [search, setSearch] = useListFilter('q', '')
+  const [status, setStatus] = useListFilter('status', 'open')
+  const [team, setTeam] = useListFilter('team', 'all')
   const canCreate = access?.canManagePeople ?? false
-  const assignedIds = useMemo(() => (access ? [...access.teamIds] : []), [access])
-  const mine = mineParam === '1'
-
   const load = useCallback(async () => {
     setLoading(true)
     setError(null)
     try {
-      const res = await fetch('/api/discord-polls?limit=300&depth=1&sort=-createdAt', { credentials: 'include' })
-      if (!res.ok) throw new Error(`Could not load schedules (HTTP ${res.status})`)
-      const data = await res.json()
-      setRows(data.docs ?? [])
+      setRows(await fetchAllDocs<ScheduleRow>('/api/discord-polls?depth=1&sort=-createdAt'))
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load schedules')
     } finally {
@@ -93,14 +87,13 @@ export default function SchedulesListView() {
     const needle = search.trim().toLowerCase()
     return rows.filter((r) => {
       const id = teamId(r.team)
-      if (mine && (id === null || !assignedIds.includes(id))) return false
-      if (team !== 'all' && String(id) !== team) return false
+      if (teams.length > 1 && team !== 'all' && String(id) !== team) return false
       if (status === 'open' && r.status === 'closed') return false
       if (status !== 'open' && status !== 'all' && r.status !== status) return false
       if (needle && !(r.pollName ?? '').toLowerCase().includes(needle) && !(teamName(r.team) ?? '').toLowerCase().includes(needle)) return false
       return true
     })
-  }, [rows, search, status, team, mine, assignedIds])
+  }, [rows, search, status, team, teams.length])
 
   const columns: AdminTableColumn<ScheduleRow>[] = [
     { key: 'name', header: 'Schedule', render: (r) => r.pollName || <span className="pug-list__muted">Untitled</span> },
@@ -113,8 +106,8 @@ export default function SchedulesListView() {
       render: (r) =>
         r.dateRange?.start ? (
           <span>
-            {formatDate(r.dateRange.start)}
-            {r.dateRange.end && <span className="pug-list__muted"> to {formatDate(r.dateRange.end)}</span>}
+            {formatDate(dateFromKey(r.dateRange.start))}
+            {r.dateRange.end && <span className="pug-list__muted"> to {formatDate(dateFromKey(r.dateRange.end))}</span>}
           </span>
         ) : (
           <span className="pug-list__muted">{EMPTY}</span>
@@ -170,27 +163,21 @@ export default function SchedulesListView() {
             ))}
           </select>
         )}
-        {assignedIds.length > 0 && (
-          <label className="ps-check-label pug-list__check">
-            <input type="checkbox" checked={mine} onChange={(e) => setMine(e.target.checked ? '1' : '0')} />
-            Only my teams
-          </label>
-        )}
       </div>
 
       {error ? (
         <ErrorState message={error} onRetry={() => void load()} />
       ) : (
-        <AdminTable
+        <PagedAdminTable
           aria-label="Schedules"
           columns={columns}
-          rows={visible.slice(0, PAGE_SIZE)}
+          rows={visible}
+          pageSize={PAGE_SIZE}
           rowKey={(r) => r.id}
           loading={loading}
           rowHref={(r) => `/admin/collections/discord-polls/${r.id}`}
           emptyTitle={rows.length === 0 ? 'No schedules yet' : 'No schedules match these filters'}
           emptyHint={rows.length === 0 ? 'Schedules come from Discord polls, availability calendars or manual entry.' : undefined}
-          footer={visible.length > PAGE_SIZE ? `Showing the first ${PAGE_SIZE} of ${visible.length}.` : undefined}
         />
       )}
     </AdminPage>

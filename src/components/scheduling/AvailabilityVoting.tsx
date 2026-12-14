@@ -1,6 +1,9 @@
 'use client'
 
-import React, { useState, useCallback, useMemo } from 'react'
+import { hasResponded } from '@/lib/availability/merge-response'
+import { calendarDateKeys } from '@/utilities/weeklyCalendars'
+
+import React, { useState, useCallback, useMemo, useEffect } from 'react'
 import { DiscordAvatar } from './DiscordAvatar'
 import { Calendar, Check, Minus, HelpCircle, Save, CheckCircle, Loader2, XCircle, LogIn } from 'lucide-react'
 import { useSchedule } from './ScheduleContext'
@@ -63,7 +66,8 @@ function AvailabilityVotingGrid({
   teamSlug: string
   onSaved: () => Promise<void>
 }) {
-  const { data } = useSchedule()
+  const { data, availabilityDirty, setAvailabilityDirty } = useSchedule()
+  useEffect(() => () => setAvailabilityDirty(false), [setAvailabilityDirty])
   const teamBlocks = data.team?.scheduleBlocks || []
   const fallbackSlots = teamBlocks.map((b: any) => ({
     id: b.id || `block_${b.startTime}`,
@@ -76,16 +80,7 @@ function AvailabilityVotingGrid({
   const isClosed = calendar.status === 'closed'
 
   const dates = useMemo(() => {
-    if (!dateRange?.start || !dateRange?.end) return []
-    const start = new Date(dateRange.start)
-    const end = new Date(dateRange.end)
-    const days: string[] = []
-    const current = new Date(start)
-    while (current <= end) {
-      days.push(current.toISOString().split('T')[0])
-      current.setDate(current.getDate() + 1)
-    }
-    return days
+    return calendarDateKeys(dateRange.start, dateRange.end)
   }, [dateRange])
 
   const existingResponse = useMemo(() => {
@@ -118,19 +113,14 @@ function AvailabilityVotingGrid({
     absences
       .filter((a: any) => a.discordId === authState.discordUser.id && a.type === 'absence')
       .forEach((a: any) => {
-        const start = new Date(a.startDate)
-        const end = new Date(a.endDate)
-        const current = new Date(start)
-        while (current <= end) {
-          absentDates.add(current.toISOString().split('T')[0])
-          current.setDate(current.getDate() + 1)
-        }
+        for (const key of calendarDateKeys(a.startDate, a.endDate)) absentDates.add(key)
       })
     return absentDates
   }, [absences, authState.discordUser])
 
   const cycleCell = useCallback((date: string, slotStartTime: string) => {
-    if (isClosed || userAbsenceDates.has(date)) return
+    if (isClosed || saving || userAbsenceDates.has(date)) return
+    setAvailabilityDirty(true)
     setSelections(prev => {
       const current = prev[date]?.[slotStartTime]
       let next: CellStatus
@@ -140,10 +130,11 @@ function AvailabilityVotingGrid({
       return { ...prev, [date]: { ...prev[date], [slotStartTime]: next } }
     })
     setSaved(false)
-  }, [isClosed, userAbsenceDates])
+  }, [isClosed, saving, setAvailabilityDirty, userAbsenceDates])
 
   const toggleFillAll = useCallback((date: string) => {
-    if (isClosed || userAbsenceDates.has(date)) return
+    if (isClosed || saving || userAbsenceDates.has(date)) return
+    setAvailabilityDirty(true)
     setSelections(prev => {
       const daySlots = prev[date] || {}
       const allAvailable = timeSlots.every((slot: any) => daySlots[slot.startTime] === 'available')
@@ -157,7 +148,7 @@ function AvailabilityVotingGrid({
       return { ...prev, [date]: newDay }
     })
     setSaved(false)
-  }, [isClosed, timeSlots, userAbsenceDates])
+  }, [isClosed, saving, setAvailabilityDirty, timeSlots, userAbsenceDates])
 
   const getFillAllState = useCallback((date: string): CellStatus => {
     const daySlots = selections[date] || {}
@@ -194,6 +185,8 @@ function AvailabilityVotingGrid({
         const data = await res.json()
         throw new Error(data.error || 'Failed to save')
       }
+      if (notAvailable) setSelections({})
+      setAvailabilityDirty(false)
       setSaved(true)
       setTimeout(() => setSaved(false), 3000)
       await onSaved()
@@ -202,18 +195,6 @@ function AvailabilityVotingGrid({
     } finally {
       setSaving(false)
     }
-  }
-
-  const handleNotAvailable = async () => {
-    setSelections(prev => {
-      const cleared: Record<string, Record<string, CellStatus>> = {}
-      dates.forEach(date => {
-        cleared[date] = {}
-        timeSlots.forEach((slot: any) => { cleared[date][slot.startTime] = null })
-      })
-      return cleared
-    })
-    await handleSave(true)
   }
 
   const getDayLabel = (dateStr: string) => {
@@ -229,7 +210,7 @@ function AvailabilityVotingGrid({
   const getTimezoneLabel = (tz: string) => {
     try {
       const formatter = new Intl.DateTimeFormat('en-US', { timeZone: tz, timeZoneName: 'short' })
-      const parts = formatter.formatToParts(new Date())
+      const parts = formatter.formatToParts(new Date(dates[0] + 'T12:00:00Z'))
       return parts.find(p => p.type === 'timeZoneName')?.value || tz
     } catch { return tz }
   }
@@ -254,7 +235,8 @@ function AvailabilityVotingGrid({
     )
   }
 
-  const timezone = calendar.scheduleTimezone || 'America/New_York'
+  const timezone = calendar.timezone || data.team.scheduleTimezone || 'America/New_York'
+  const responseCount = (calendar.responses || []).filter(hasResponded).length
 
   return (
     <div className="avail-voting">
@@ -267,7 +249,7 @@ function AvailabilityVotingGrid({
         </div>
         <div className="avail-voting__meta">
           <span className="avail-voting__timezone">{getTimezoneLabel(timezone)}</span>
-          <span className="avail-voting__responses">{calendar.responseCount || 0} response{(calendar.responseCount || 0) !== 1 ? 's' : ''}</span>
+          <span className="avail-voting__responses">{responseCount} response{responseCount !== 1 ? 's' : ''}</span>
           {isClosed && <span className="avail-voting__closed-badge">Closed</span>}
         </div>
       </div>
@@ -309,7 +291,8 @@ function AvailabilityVotingGrid({
                       className={`avail-voting__cell ${getCellClass(cellStatus)} ${isClosed || isAbsent ? 'avail-voting__cell--disabled' : ''} ${isAbsent ? 'avail-voting__cell--absent' : ''}`}
                       onClick={() => cycleCell(date, slot.startTime)}
                       role="button"
-                      tabIndex={0}
+                      tabIndex={isClosed || isAbsent || saving ? -1 : 0}
+                      aria-disabled={isClosed || isAbsent || saving}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); cycleCell(date, slot.startTime) }
                       }}
@@ -335,7 +318,8 @@ function AvailabilityVotingGrid({
                       className={`avail-voting__fill-cell ${fillClass}`}
                       onClick={() => toggleFillAll(date)}
                       role="button"
-                      tabIndex={0}
+                      tabIndex={isClosed || isAbsent || saving ? -1 : 0}
+                      aria-disabled={isClosed || isAbsent || saving}
                       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleFillAll(date) } }}
                       aria-label={`Fill all slots for ${getDayLabel(date)}`}
                     >
@@ -373,7 +357,8 @@ function AvailabilityVotingGrid({
           <textarea
             className="avail-voting__notes-input"
             value={notes}
-            onChange={(e) => { setNotes(e.target.value); setSaved(false) }}
+            disabled={saving}
+            onChange={(e) => { setNotes(e.target.value); setSaved(false); setAvailabilityDirty(true) }}
             placeholder='e.g., "I put maybe for Saturday 8-10, waiting to hear back from work. Will update by Thursday."'
             rows={3}
             maxLength={500}
@@ -383,10 +368,11 @@ function AvailabilityVotingGrid({
 
       {!isClosed && (
         <div className="avail-voting__actions">
-          {error && <span className="avail-voting__error">{error}</span>}
+          {error && <span role="alert" className="avail-voting__error">{error}</span>}
+          {availabilityDirty && !saving && <span role="status">Unsaved availability</span>}
           <button
             className="avail-voting__not-available-btn"
-            onClick={handleNotAvailable}
+            onClick={() => handleSave(true)}
             disabled={saving}
           >
             <XCircle size={16} />

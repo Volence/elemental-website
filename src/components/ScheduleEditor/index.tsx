@@ -1,8 +1,12 @@
 'use client'
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import { useRouter } from 'next/navigation'
-import { useField, useFormFields, useDocumentInfo, toast } from '@payloadcms/ui'
+import { availableResponses } from '@/components/scheduling/availability'
+import type { AvailabilityResponseRecord } from '@/lib/availability/merge-response'
+import { getSlotPlayerIds } from '@/components/scheduling/lineup-roles'
+import { useAccess } from '@/access/useAccess'
+import { fetchAllDocs } from '@/admin-kit/fetchAll'
+import { useFormModified, useField, useFormFields, useDocumentInfo, toast } from '@payloadcms/ui'
 import { Calendar, CalendarPlus, BarChart3, Trash2, Plus, Lightbulb, X, ChevronDown, ChevronRight } from 'lucide-react'
 import { ScrimAnalytics } from '@/components/ScrimAnalytics'
 
@@ -33,6 +37,7 @@ const getAvailablePlayers = (votes: VoteData[] | null, targetDate: string) => {
 
 export const ScheduleEditor: React.FC<{ path: string }> = ({ path }) => {
   const { value, setValue } = useField<ScheduleData | null>({ path })
+  const modified = useFormModified()
   const { id, collectionSlug } = useDocumentInfo()
   
   // Get votes, timeSlot, team, and schedule type from form
@@ -67,8 +72,6 @@ export const ScheduleEditor: React.FC<{ path: string }> = ({ path }) => {
   // Discord ID → Person ID mapping for matching calendar voters to roster members
   const [discordToPersonId, setDiscordToPersonId] = useState<Map<string, string>>(new Map())
   
-  // All people for ringer autocomplete
-  const [allPeople, setAllPeople] = useState<Array<{id: number, name: string}>>([])
   
   // Maps for outcome autocomplete
   const [maps, setMaps] = useState<Array<{id: number, name: string}>>([])
@@ -86,73 +89,64 @@ export const ScheduleEditor: React.FC<{ path: string }> = ({ path }) => {
   // Discord ID -> display name map from calendar responses
   const [discordNameMap, setDiscordNameMap] = useState<Record<string, string>>({})
 
-  // For calendar-type schedules, fetch responses from the same document's API
+  const [calendarError, setCalendarError] = useState(false)
+  const [calendarRetry, setCalendarRetry] = useState(0)
   useEffect(() => {
-    if (scheduleType !== 'calendar' || !id) {
-      setCalendarVotes(null)
-      return
-    }
-
+    setCalendarVotes(null)
+    setCalendarError(false)
+    setDiscordNameMap({})
+    if (scheduleType !== 'calendar' || !id) return
+    const controller = new AbortController()
+    const { signal } = controller
     const fetchCalendarData = async () => {
       try {
         const slug = collectionSlug || 'discord-polls'
-        const res = await fetch(`/api/${slug}/${id}?depth=0`)
-        if (!res.ok) return
+        const res = await fetch(`/api/${slug}/${id}?depth=0`, { signal })
+        if (!res.ok) throw new Error('Could not load calendar')
         const doc = await res.json()
-
-        const responses = doc.responses || []
+        const responses: AvailabilityResponseRecord[] = doc.responses || []
         const start = doc.dateRange?.start
         const end = doc.dateRange?.end
-
-        // Build Discord ID -> name map from responses
+        if (signal.aborted) return
         const nameMap: Record<string, string> = {}
         for (const r of responses) {
-          if (r.discordId && r.discordUsername) {
-            nameMap[r.discordId] = r.discordUsername.replace(/^@/, '')
-          }
+          if (r.discordId && r.discordUsername) nameMap[r.discordId] = r.discordUsername.replace(/^@/, '')
         }
         setDiscordNameMap(nameMap)
-
-        if (!start || !end || responses.length === 0) {
+        if (!start || !end || !responses.length) {
           setCalendarVotes([])
           return
         }
-
-        const normalized = normalizeCalendarToVoteData(responses, start, end, doc.timeSlots)
-        setCalendarVotes(normalized)
-      } catch (error) {
-        console.error('Failed to fetch calendar data:', error)
-        setCalendarVotes(null)
+        const params = new URLSearchParams({ teamId: String(doc.team), start: start.slice(0, 10), end: end.slice(0, 10) })
+        const leave = await fetch(`/api/absences?${params}`, { signal })
+        if (!leave.ok) throw new Error('Could not load absences')
+        const { absences } = await leave.json()
+        const eligible = availableResponses(responses, absences)
+        if (!signal.aborted) setCalendarVotes(normalizeCalendarToVoteData(eligible, start, end, doc.timeSlots))
+      } catch {
+        if (!signal.aborted) setCalendarError(true)
       }
     }
+    void fetchCalendarData()
+    return () => controller.abort()
+  }, [scheduleType, id, collectionSlug, calendarRetry])
 
-    fetchCalendarData()
-  }, [scheduleType, id, collectionSlug])
-  
-  // Fetch opponent teams and people on mount
+  // The scouting directory includes private notes. Other editors use free text.
+  const { access } = useAccess()
+  const canReadOpponents = !!access && access.departments.scouting !== 'none'
+  useEffect(() => {
+    if (!canReadOpponents) return
+    const controller = new AbortController()
+    fetchAllDocs<{id: number; name: string}>('/api/opponent-teams?sort=name&select[name]=true&depth=0', { init: { signal: controller.signal } })
+      .then(setOpponentTeams)
+      .catch(error => { if (!controller.signal.aborted) console.error('Opponent lookup failed', error) })
+    return () => controller.abort()
+  }, [canReadOpponents])
+
   useEffect(() => {
     const fetchData = async () => {
       try {
-        // Fetch opponent teams
-        const opponentRes = await fetch('/api/opponent-teams?limit=100&sort=name')
-        if (opponentRes.ok) {
-          const data = await opponentRes.json()
-          setOpponentTeams(data.docs || [])
-        }
-        
-        // Fetch all people for ringer autocomplete
-        const peopleRes = await fetch('/api/people?limit=200&sort=name')
-        if (peopleRes.ok) {
-          const data = await peopleRes.json()
-          setAllPeople(data.docs || [])
-        }
-        
-        // Fetch maps for outcome autocomplete
-        const mapsRes = await fetch('/api/maps?limit=100&sort=name')
-        if (mapsRes.ok) {
-          const data = await mapsRes.json()
-          setMaps(data.docs || [])
-        }
+        setMaps(await fetchAllDocs<{id: number; name: string}>('/api/maps?sort=name&depth=0&select[name]=true'))
       } catch (error) {
         console.error('Failed to fetch data:', error)
       }
@@ -160,18 +154,25 @@ export const ScheduleEditor: React.FC<{ path: string }> = ({ path }) => {
     fetchData()
   }, [])
 
+  const teamId = typeof team === 'object' ? team?.id : team
+  const [loadedTeam, setLoadedTeam] = useState<number | string | null>(null)
+  const [rosterError, setRosterError] = useState(false)
+  const [retry, setRetry] = useState(0)
   // Fetch team members and role preset when team is available
   useEffect(() => {
+    const controller = new AbortController()
+    setLoadedTeam(null)
+    setRosterError(false)
     const fetchTeamData = async () => {
-      if (!team) return
-      const teamId = typeof team === 'object' ? team.id : team
       if (!teamId) return
       
       try {
         // Fetch team with populated roster (depth=1 populates the person relationship)
-        const res = await fetch(`/api/teams/${teamId}?depth=1`)
-        if (res.ok) {
-          const teamData = await res.json()
+        const res = await fetch(`/api/teams/${teamId}?depth=1`, { signal: controller.signal })
+        if (!res.ok) throw new Error('Could not load team')
+        const teamData = await res.json()
+        if (!controller.signal.aborted) {
+          setLoadedTeam(teamId)
           
           // Set team members from roster AND subs
           const roster = teamData.roster || []
@@ -240,11 +241,14 @@ export const ScheduleEditor: React.FC<{ path: string }> = ({ path }) => {
           }
         }
       } catch (error) {
+        if (controller.signal.aborted) return
+        setRosterError(true)
         console.error('Failed to fetch team data:', error)
       }
     }
     fetchTeamData()
-  }, [team])
+    return () => controller.abort()
+  }, [teamId, retry])
 
   // Helper to generate unique block IDs
   const generateBlockId = () => `block_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
@@ -276,6 +280,7 @@ export const ScheduleEditor: React.FC<{ path: string }> = ({ path }) => {
     }
     // Migrate old format
     return {
+      isoDate: day.isoDate,
       date: day.date,
       enabled: day.enabled,
       useAllMembers: false,
@@ -315,14 +320,16 @@ export const ScheduleEditor: React.FC<{ path: string }> = ({ path }) => {
           // Calendar-type: create a block per time slot
           if (v.timeSlots && v.timeSlots.length > 0) {
             return {
+              isoDate: v.isoDate,
               date: v.date,
               enabled: false, // Default unchecked - user enables days they want
               useAllMembers: false,
-              blocks: v.timeSlots.map((slot) => createDefaultBlock(slot.time)),
+              blocks: v.timeSlots.map(slot => ({ ...createDefaultBlock(slot.time), startTime: slot.startTime })),
             }
           }
           // Poll-type: single block
           return {
+            isoDate: v.isoDate,
             date: v.date,
             enabled: false, // Default unchecked
             useAllMembers: false,
@@ -430,10 +437,9 @@ export const ScheduleEditor: React.FC<{ path: string }> = ({ path }) => {
           const presetSlots = roles.map((role, i) => {
             const existingSlot = block.slots[i]
             return {
+              ...existingSlot,
               role,
               playerId: existingSlot?.playerId || null,
-              isRinger: existingSlot?.isRinger,
-              ringerName: existingSlot?.ringerName,
             }
           })
           // Preserve any extra slots beyond preset length
@@ -446,45 +452,8 @@ export const ScheduleEditor: React.FC<{ path: string }> = ({ path }) => {
     })
   }, [rolesKey]) // Depend on roles content, not reference
 
-  // When calendar votes arrive with per-slot data, upgrade single-block days to multi-block  
-  useEffect(() => {
-    if (!votes || scheduleType !== 'calendar') return
-    
-    setSchedule(currentSchedule => {
-      if (currentSchedule.days.length === 0) return currentSchedule
-      
-      // Check if any day needs block upgrading
-      let needsUpgrade = false
-      for (const day of currentSchedule.days) {
-        const voteData = votes.find(v => v.date === day.date)
-        if (voteData?.timeSlots && voteData.timeSlots.length > 1 && day.blocks.length === 1) {
-          needsUpgrade = true
-          break
-        }
-      }
-      
-      if (!needsUpgrade) return currentSchedule
-      
-      const upgradedDays = currentSchedule.days.map(day => {
-        const voteData = votes.find(v => v.date === day.date)
-        if (!voteData?.timeSlots || voteData.timeSlots.length <= 1 || day.blocks.length > 1) {
-          return day
-        }
-        
-        // Upgrade: create one block per time slot, preserving data from the first block
-        const existingBlock = day.blocks[0]
-        return {
-          ...day,
-          blocks: voteData.timeSlots.map(slot => ({
-            ...createDefaultBlock(slot.time),
-            slots: existingBlock.slots.map(s => ({ ...s, playerId: null })), // Fresh slots per block
-          })),
-        }
-      })
-      
-      return { ...currentSchedule, days: upgradedDays }
-    })
-  }, [votes, scheduleType, createDefaultBlock])
+  // Seed blocks from availability only when creating a schedule. A saved
+  // single-block lineup must survive later responses for multiple time slots.
 
   // Sync schedule changes to field
   const updateSchedule = useCallback(
@@ -501,7 +470,7 @@ export const ScheduleEditor: React.FC<{ path: string }> = ({ path }) => {
     const newDays = [...schedule.days]
     const newBlocks = [...newDays[dayIndex].blocks]
     const newSlots = [...newBlocks[blockIndex].slots]
-    newSlots[slotIndex] = { ...newSlots[slotIndex], playerId }
+    newSlots[slotIndex] = { ...newSlots[slotIndex], playerId, playerIds: playerId ? [playerId] : [], isRinger: false, ringerName: undefined }
     newBlocks[blockIndex] = { ...newBlocks[blockIndex], slots: newSlots }
     newDays[dayIndex] = { ...newDays[dayIndex], blocks: newBlocks }
     updateSchedule({ ...schedule, days: newDays })
@@ -549,7 +518,8 @@ export const ScheduleEditor: React.FC<{ path: string }> = ({ path }) => {
     newSlots[slotIndex] = { 
       ...newSlots[slotIndex], 
       isRinger,
-      playerId: isRinger ? null : newSlots[slotIndex].playerId, // Clear player when switching to ringer
+      playerId: null,
+      playerIds: [],
       ringerName: isRinger ? '' : undefined, // Reset ringer name
     }
     newBlocks[blockIndex] = { ...newBlocks[blockIndex], slots: newSlots }
@@ -565,7 +535,8 @@ export const ScheduleEditor: React.FC<{ path: string }> = ({ path }) => {
     newSlots[slotIndex] = { 
       ...newSlots[slotIndex], 
       ringerName: name,
-      playerId: personId ? String(personId) : null, // Link to People if selected from autocomplete
+      playerId: personId ? String(personId) : null,
+      playerIds: personId ? [String(personId)] : [],
     }
     newBlocks[blockIndex] = { ...newBlocks[blockIndex], slots: newSlots }
     newDays[dayIndex] = { ...newDays[dayIndex], blocks: newBlocks }
@@ -662,55 +633,9 @@ export const ScheduleEditor: React.FC<{ path: string }> = ({ path }) => {
   const toggleDay = (dayIndex: number) => {
     const newDays = [...schedule.days]
     const day = newDays[dayIndex]
-    const willBeEnabled = !day.enabled
-    
-    // When enabling a day, update block times to use the current timeSlot field value
-    // (but only for non-calendar schedules - calendar blocks already have correct times)
-    if (willBeEnabled && timeSlot && scheduleType !== 'calendar') {
-      newDays[dayIndex] = {
-        ...day,
-        enabled: true,
-        blocks: day.blocks.map(block => ({
-          ...block,
-          time: timeSlot // Apply the current timeSlot setting
-        }))
-      }
-    } else {
-      newDays[dayIndex] = {
-        ...day,
-        enabled: willBeEnabled,
-      }
-    }
+    // Hiding a day must preserve individual block times and the saved lineup.
+    newDays[dayIndex] = { ...day, enabled: !day.enabled }
     updateSchedule({ ...schedule, days: newDays })
-    
-    // Auto-expand when enabling, auto-collapse when disabling
-    setExpandedDays(prev => {
-      const next = new Set(prev)
-      if (willBeEnabled) {
-        next.add(dayIndex)
-      } else {
-        next.delete(dayIndex)
-      }
-      return next
-    })
-    
-    // Auto-expand first block when enabling a day
-    if (willBeEnabled && newDays[dayIndex].blocks.length > 0) {
-      setExpandedBlocks(prev => {
-        const next = new Set(prev)
-        next.add(`${dayIndex}-0`)
-        return next
-      })
-    } else if (!willBeEnabled) {
-      // Collapse all blocks when disabling
-      setExpandedBlocks(prev => {
-        const next = new Set(prev)
-        for (let i = 0; i < newDays[dayIndex].blocks.length; i++) {
-          next.delete(`${dayIndex}-${i}`)
-        }
-        return next
-      })
-    }
   }
 
   // Toggle "use all members" for a day
@@ -817,7 +742,7 @@ export const ScheduleEditor: React.FC<{ path: string }> = ({ path }) => {
 
   // Auto-fill ALL enabled blocks across all days
   const autoFillAll = () => {
-    let newDays = [...schedule.days]
+    const newDays = [...schedule.days]
     
     for (let dayIndex = 0; dayIndex < newDays.length; dayIndex++) {
       const day = newDays[dayIndex]
@@ -942,9 +867,9 @@ export const ScheduleEditor: React.FC<{ path: string }> = ({ path }) => {
   // Get availability status for a specific player in a specific time slot
   const getPlayerSlotAvailability = (dayDate: string, blockTime: string, playerId: string): 'available' | 'maybe' | null => {
     if (!votes || scheduleType !== 'calendar') return null
-    const voteData = votes.find(v => v.date === dayDate)
+    const voteData = votes.find(v => v.isoDate === dayDate || v.date === dayDate)
     if (!voteData?.timeSlots) return null
-    const slot = voteData.timeSlots.find(ts => ts.time === blockTime)
+    const slot = voteData.timeSlots.find(ts => ts.startTime === blockTime || ts.time === blockTime)
     if (!slot) return null
     // Match by direct ID or discord→person mapping
     const matchesPlayer = (v: { id: string; username: string }) => {
@@ -952,10 +877,8 @@ export const ScheduleEditor: React.FC<{ path: string }> = ({ path }) => {
       if (discordToPersonId.get(v.id) === playerId) return true
       return false
     }
-    if (slot.voters.some(matchesPlayer)) return 'available'
-    // Check maybe status from day-level voters
-    const isDayVoter = voteData.voters.some(matchesPlayer)
-    return isDayVoter ? 'maybe' : null
+    const response = slot.voters.find(matchesPlayer)
+    return response ? response.status ?? 'available' : null
   }
 
   // Mark a block as having reminder posted
@@ -980,7 +903,14 @@ export const ScheduleEditor: React.FC<{ path: string }> = ({ path }) => {
   const getAssignedPlayerIds = (dayIndex: number, blockIndex: number): Set<string> => {
     const block = schedule.days[dayIndex]?.blocks[blockIndex]
     if (!block) return new Set()
-    return new Set(block.slots.map((s) => s.playerId).filter(Boolean) as string[])
+    const ids = new Set(block.slots.flatMap(getSlotPlayerIds))
+    for (const [discordId, personId] of discordToPersonId) {
+      if (ids.has(discordId) || ids.has(personId)) {
+        ids.add(personId)
+        ids.add(discordId)
+      }
+    }
+    return ids
   }
 
   // Re-initialize if votes change (but preserve existing assignments)
@@ -990,6 +920,18 @@ export const ScheduleEditor: React.FC<{ path: string }> = ({ path }) => {
     }
   }, [votes, schedule.days.length, updateSchedule, createInitialSchedule])
 
+  if (scheduleType === 'calendar' && id && !calendarVotes) {
+    return calendarError ? (
+      <p role="alert">Could not check availability and absences. <button type="button" onClick={() => setCalendarRetry(n => n + 1)}>Try again</button></p>
+    ) : <p role="status">Checking availability and absences…</p>
+  }
+
+  if (teamId && loadedTeam !== teamId) {
+    return rosterError ? (
+      <p role="alert">Could not load the roster. <button type="button" onClick={() => setRetry(n => n + 1)}>Try again</button></p>
+    ) : <p role="status">Loading roster…</p>
+  }
+
   // Empty schedule - show setup wizard (takes priority over "no votes" message for new schedules)
   if (schedule.days.length === 0) {
     return (
@@ -997,7 +939,7 @@ export const ScheduleEditor: React.FC<{ path: string }> = ({ path }) => {
         <div className="schedule-editor__setup-header">
           <span className="schedule-editor__setup-icon"><Calendar size={24} /></span>
           <h3>Create Your Schedule</h3>
-          <p>Add scrim days to build your team's schedule. You can add days individually or generate a full week.</p>
+          <p>Add individual scrim days or generate a full week.</p>
         </div>
         
         <div className="schedule-editor__setup-options">
@@ -1007,6 +949,7 @@ export const ScheduleEditor: React.FC<{ path: string }> = ({ path }) => {
             <p>Create a full week of scrim days starting from:</p>
             <div className="schedule-editor__setup-row">
               <select 
+                aria-label="Start of schedule week"
                 className="schedule-editor__setup-select"
                 onChange={(e) => {
                   if (!e.target.value) return
@@ -1014,7 +957,7 @@ export const ScheduleEditor: React.FC<{ path: string }> = ({ path }) => {
                   const today = new Date()
                   today.setHours(12, 0, 0, 0)
                   
-                  let startDate = new Date(today)
+                  const startDate = new Date(today)
                   if (startMode === 'tomorrow') {
                     startDate.setDate(startDate.getDate() + 1)
                   } else if (startMode === 'monday') {
@@ -1065,6 +1008,7 @@ export const ScheduleEditor: React.FC<{ path: string }> = ({ path }) => {
             <div className="schedule-editor__setup-row">
               <input
                 type="date"
+                aria-label="Scrim date"
                 className="schedule-editor__add-day-input"
                 onClick={(e) => (e.target as HTMLInputElement).showPicker?.()}
                 onChange={(e) => {
@@ -1102,9 +1046,7 @@ export const ScheduleEditor: React.FC<{ path: string }> = ({ path }) => {
         <span className="schedule-editor__header-icon"><Calendar size={18} /></span>
         <span className="schedule-editor__header-title">Schedule Builder</span>
         <span className="schedule-editor__header-hint">
-          {schedule.days.length > 0 
-            ? 'Assign players to roles for each scrim day'
-            : 'Create a schedule by adding scrim days'}
+          Choose days, then tap a role to assign a player.
         </span>
         {team && (
           <button
@@ -1141,18 +1083,27 @@ export const ScheduleEditor: React.FC<{ path: string }> = ({ path }) => {
         </div>
       )}
 
+      <fieldset className="schedule-editor__day-picker">
+        <legend>Scheduled days</legend>
+        {schedule.days.map((day, index) => (
+          <button type="button" key={day.date} aria-pressed={day.enabled} onClick={() => toggleDay(index)}>
+            {day.enabled && <span aria-hidden>✓ </span>}{day.date}
+          </button>
+        ))}
+      </fieldset>
+
       <GridView
         schedule={schedule}
-        roles={roles}
         teamMembers={teamMembers}
         opponentTeams={opponentTeams}
         maps={maps}
         votes={votes}
         discordNameMap={discordNameMap}
+        discordToPersonId={discordToPersonId}
         getAssignedPlayerIds={getAssignedPlayerIds}
         getPlayerSlotAvailability={getPlayerSlotAvailability}
         onAssignSlot={assignSlot}
-        onToggleDay={toggleDay}
+        onToggleRoster={toggleUseAllMembers}
         onUpdateBlockTime={updateBlockTime}
         onUpdateBlockScrim={updateBlockScrim}
         onSetBlockActivity={setBlockActivity}
@@ -1165,7 +1116,7 @@ export const ScheduleEditor: React.FC<{ path: string }> = ({ path }) => {
       <div className="schedule-editor__footer">
         {schedule.lastUpdated && (
           <span className="schedule-editor__footer-updated" suppressHydrationWarning>
-            ✓ Saved {new Date(schedule.lastUpdated).toLocaleString([], { 
+            {modified ? 'Unsaved changes' : 'Saved'} · {new Date(schedule.lastUpdated).toLocaleString([], {
               month: 'short', 
               day: 'numeric', 
               hour: '2-digit', 
@@ -1173,7 +1124,7 @@ export const ScheduleEditor: React.FC<{ path: string }> = ({ path }) => {
             })}
           </span>
         )}
-        <PublishButton />
+        {schedule.days.some(day => day.enabled) && <PublishButton expectedLastUpdated={schedule.lastUpdated ?? null} />}
       </div>
     </div>
   )

@@ -1,7 +1,10 @@
+import { loadMapTeams } from '@/lib/scrim-analytics/map-teams'
+import { mayViewMap, mayEditScore } from '@/access/scrimMap'
+import { resolveScore } from '@/lib/scrim-analytics/map-scores'
 import { NextRequest, NextResponse } from 'next/server'
 import prisma from '@/lib/prisma'
 import { getUserScope } from '@/access/scrimScope'
-import { authenticateWithAccess, authError } from '@/utilities/apiAuth'
+import { authError } from '@/utilities/apiAuth'
 import { getFinalRoundStats } from '@/lib/scrim-parser/data-access'
 import { groupKillsIntoFights, round } from '@/lib/scrim-parser/utils'
 import { sumStatByRound } from '@/lib/scrim-parser/round-stats'
@@ -12,6 +15,7 @@ import { mapPlayedAt } from '@/lib/scrim-parser/hero-era'
 // ── Display Name Resolution ──
 // Resolves raw log team names → Payload Team names and player names → Person names
 type DisplayNames = {
+  teamId: (raw: string) => number | null
   teamName: (raw: string) => string           // maps raw team name to Payload team name
   playerName: (raw: string) => string         // maps raw player name to Person display name
   payloadTeamId: number | null                // Payload team ID for linking
@@ -20,99 +24,12 @@ type DisplayNames = {
 }
 
 async function resolveMapDisplayNames(mapId: number): Promise<DisplayNames> {
-  // 1. Resolve Payload team names via scrim → payloadTeamId / payloadTeamId2 → teams
-  const teamRow = await prisma.$queryRaw<[{ raw_team1: string; raw_team2: string; payload_team: string | null; payload_team_id: number | null; payload_team2: string | null; payload_team_id2: number | null; opponent_name: string | null }]>`
-    SELECT ms.team_1_name as raw_team1, ms.team_2_name as raw_team2,
-           t1.name as payload_team, s."payloadTeamId" as payload_team_id,
-           t2.name as payload_team2, s."payloadTeamId2" as payload_team_id2,
-           s."opponentName" as opponent_name
-    FROM scrim_match_starts ms
-    JOIN scrim_map_data md ON md.id = ms."mapDataId"
-    JOIN scrim_scrims s ON s.id = md."scrimId"
-    LEFT JOIN teams t1 ON s."payloadTeamId" = t1.id
-    LEFT JOIN teams t2 ON s."payloadTeamId2" = t2.id
-    WHERE ms."mapDataId" = ${mapId}
-    LIMIT 1
-  `
-
-  // Build team name map: maps raw team names from log → Payload team names
-  const teamNameMap = new Map<string, string>()
-  const payloadTeamId = teamRow?.[0]?.payload_team_id ?? null
-  const payloadTeamId2 = teamRow?.[0]?.payload_team_id2 ?? null
+  const map = (await loadMapTeams([mapId])).get(mapId)
+  const payloadTeamId = map?.primary ?? null
+  const payloadTeamId2 = map?.secondary ?? null
   const isDualTeam = !!(payloadTeamId && payloadTeamId2)
 
-  if (isDualTeam && teamRow?.[0]?.payload_team && teamRow?.[0]?.payload_team2) {
-    // Dual-team scrim: correlate raw teams to Payload teams via player → person → team roster
-    // Find one player from each raw team and check which Payload team they belong to
-    const rawTeam1 = teamRow[0].raw_team1
-    const rawTeam2 = teamRow[0].raw_team2
-    const payloadTeam1Name = teamRow[0].payload_team
-    const payloadTeam2Name = teamRow[0].payload_team2
-
-    // Check if a player from raw_team1 belongs to payloadTeamId's roster
-    const team1Check = await prisma.$queryRaw<[{ found: boolean }]>`
-      SELECT EXISTS(
-        SELECT 1 FROM scrim_player_stats ps
-        JOIN people p ON ps."personId" = p.id
-        WHERE ps."mapDataId" = ${mapId}
-          AND ps.player_team = ${rawTeam1}
-          AND ps."personId" IS NOT NULL
-          AND p.id IN (
-            SELECT tr.person_id FROM teams_roster tr WHERE tr."_parent_id" = ${payloadTeamId}
-          )
-      ) as found
-    `
-
-    if (team1Check?.[0]?.found) {
-      // raw_team1 players belong to payloadTeamId → correct order
-      teamNameMap.set(rawTeam1, payloadTeam1Name)
-      teamNameMap.set(rawTeam2, payloadTeam2Name)
-    } else {
-      // raw_team1 players belong to payloadTeamId2 → swapped order
-      teamNameMap.set(rawTeam1, payloadTeam2Name)
-      teamNameMap.set(rawTeam2, payloadTeam1Name)
-    }
-  } else if (teamRow?.[0]?.payload_team) {
-    // Single-team scrim: identify "our" team via roster membership (not just personId IS NOT NULL,
-    // because opponent players can also have personId set if they exist in the people table)
-    const payloadTeam = teamRow[0].payload_team
-    const ourTeamRaw = await prisma.$queryRaw<[{ player_team: string }]>`
-      SELECT DISTINCT ps.player_team
-      FROM scrim_player_stats ps
-      JOIN teams_roster tr ON tr.person_id = ps."personId" AND tr."_parent_id" = ${payloadTeamId}
-      WHERE ps."mapDataId" = ${mapId} AND ps."personId" IS NOT NULL
-      LIMIT 1
-    `
-    if (ourTeamRaw?.[0]) {
-      teamNameMap.set(ourTeamRaw[0].player_team, payloadTeam)
-    } else {
-      // Fallback: try any player with personId
-      const fallback = await prisma.$queryRaw<[{ player_team: string }]>`
-        SELECT DISTINCT player_team FROM scrim_player_stats
-        WHERE "mapDataId" = ${mapId} AND "personId" IS NOT NULL LIMIT 1
-      `
-      if (fallback?.[0]) {
-        teamNameMap.set(fallback[0].player_team, payloadTeam)
-      } else if (teamRow[0].raw_team1) {
-        teamNameMap.set(teamRow[0].raw_team1, payloadTeam)
-      }
-    }
-
-    // Resolve the opponent's raw team name using opponentName or payloadTeamId2
-    const rawTeam1 = teamRow[0].raw_team1
-    const rawTeam2 = teamRow[0].raw_team2
-    const mappedRaw = [...teamNameMap.keys()][0]
-    const opponentRaw = mappedRaw === rawTeam1 ? rawTeam2 : rawTeam1
-    if (opponentRaw && !teamNameMap.has(opponentRaw)) {
-      if (teamRow[0]?.payload_team2) {
-        teamNameMap.set(opponentRaw, teamRow[0].payload_team2)
-      } else if (teamRow[0]?.opponent_name) {
-        teamNameMap.set(opponentRaw, teamRow[0].opponent_name)
-      }
-    }
-  }
-
-  // 2. Resolve player names via personId → people
+  // Resolve player names via personId → people
   const playerRows = await prisma.$queryRaw<Array<{ player_name: string; person_name: string }>>`
     SELECT DISTINCT ps.player_name, p.name as person_name
     FROM scrim_player_stats ps
@@ -125,7 +42,8 @@ async function resolveMapDisplayNames(mapId: number): Promise<DisplayNames> {
   }
 
   return {
-    teamName: (raw: string) => teamNameMap.get(raw) ?? raw,
+    teamName: (raw: string) => map?.bySide.get(raw)?.name ?? raw,
+    teamId: (raw: string) => map?.bySide.get(raw)?.teamId ?? null,
     playerName: (raw: string) => playerNameMap.get(raw) ?? raw,
     payloadTeamId,
     payloadTeamId2,
@@ -154,9 +72,12 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'mapId is required' }, { status: 400 })
   }
 
-  const mapId = parseInt(mapIdStr)
-  if (isNaN(mapId)) {
+  const mapId = Number(mapIdStr)
+  if (!/^[1-9]\d*$/.test(mapIdStr) || mapId > 2147483647) {
     return NextResponse.json({ error: 'mapId must be a number' }, { status: 400 })
+  }
+  if (!await mayViewMap(authScope, mapId)) {
+    return NextResponse.json({ error: 'This map is outside your scrim access.' }, { status: 403 })
   }
 
   const tab = url.searchParams.get('tab')
@@ -209,11 +130,11 @@ export async function GET(req: NextRequest) {
     }),
     prisma.scrimMatchEnd.findFirst({
       where: { mapDataId: mapId },
-      orderBy: { round_number: 'desc' },
+      orderBy: [{ round_number: 'desc' }, { match_time: 'desc' }, { id: 'desc' }],
     }),
     prisma.scrimRoundEnd.findFirst({
       where: { mapDataId: mapId },
-      orderBy: { round_number: 'desc' },
+      orderBy: [{ round_number: 'desc' }, { match_time: 'desc' }, { id: 'desc' }],
     }),
     // All round_starts - used for per-round attacking team names
     prisma.scrimRoundStart.findMany({
@@ -306,42 +227,24 @@ export async function GET(req: NextRequest) {
   const scoreOverride = mapDataRow?.[0]?.score_override ?? null
 
   // ── Score calculation ──
-  let team1Score = 0
-  let team2Score = 0
-
   const round1Progress = payloadProgress.find(p => p.round_number === 1)
   const round2Progress = payloadProgress.find(p => p.round_number === 2)
+  const { team1Score, team2Score } = resolveScore({
+    override: scoreOverride,
+    mapType: matchStart.map_type,
+    team1Score: matchEnd?.team_1_score ?? null,
+    team2Score: matchEnd?.team_2_score ?? null,
+    roundScore1: lastRoundEnd?.team_1_score ?? null,
+    roundScore2: lastRoundEnd?.team_2_score ?? null,
+    distance1: round1Progress?.max_progress ?? null,
+    distance2: round2Progress?.max_progress ?? null,
+  })
 
-  if (scoreOverride) {
-    // Use manual override
-    const [s1, s2] = scoreOverride.split(' - ').map(Number)
-    team1Score = s1 ?? 0
-    team2Score = s2 ?? 0
-  } else if (matchEnd) {
-    team1Score = matchEnd.team_1_score ?? 0
-    team2Score = matchEnd.team_2_score ?? 0
-  } else if (matchStart.map_type === 'Escort' && payloadProgress.length > 0) {
-    const round1Distance = round1Progress?.max_progress ?? 0
-    const round2Distance = round2Progress?.max_progress ?? 0
-
-    if (round2Distance > round1Distance) {
-      team2Score = 1
-    } else if (round1Distance > round2Distance) {
-      team1Score = 1
-    }
-  } else {
-    team1Score = lastRoundEnd?.team_1_score ?? 0
-    team2Score = lastRoundEnd?.team_2_score ?? 0
+  const teamLink = (raw: string) => {
+    const id = dn.teamId(raw)
+    return id && (authScope.isFullAccess || authScope.teamIds.includes(id)) ? id : null
   }
-
-  // Check if current user can edit scores
-  let canEditScore = false
-  try {
-    const auth = await authenticateWithAccess()
-    if (auth.success && (auth.data.access.canManagePeople || auth.data.access.teamIds.size > 0)) {
-      canEditScore = true
-    }
-  } catch { /* not logged in or error - leave as false */ }
+  const canEditScore = mayEditScore(authScope, dn.payloadTeamId, dn.payloadTeamId2)
 
   // Distance data for objective-based maps (Escort, Hybrid, Push)
   const distanceData = payloadProgress.length > 0 ? {
@@ -371,10 +274,10 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({
     mapName: matchStart.map_name,
     mapType: matchStart.map_type,
-    teams: { team1: displayTeam1, team2: displayTeam2, payloadTeamId: dn.payloadTeamId, payloadTeamId2: dn.payloadTeamId2, isDualTeam: dn.isDualTeam },
+    teams: { team1: displayTeam1, team2: displayTeam2, payloadTeamId: teamLink(rawTeam1), payloadTeamId2: teamLink(rawTeam2), isDualTeam: dn.isDualTeam },
     summary: {
       matchTime,
-      score: `${team1Score} - ${team2Score}`,
+      score: team1Score == null || team2Score == null ? '—' : `${team1Score} - ${team2Score}`,
       scoreOverride,
       canEditScore,
       team1Damage: round(team1Damage),

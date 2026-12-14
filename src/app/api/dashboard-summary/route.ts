@@ -1,3 +1,4 @@
+import { withOrgPrefix } from '@/utilities/teamName'
 import { NextResponse, type NextRequest } from 'next/server'
 import type { Where } from 'payload'
 import prisma from '@/lib/prisma'
@@ -18,7 +19,7 @@ function matchTitle(m: any): string {
   if (m.title && String(m.title).trim()) return m.title
   const teamName = typeof m.team === 'object' && m.team ? m.team.name : ''
   const opponent = m.team2External || m.opponent || 'TBD'
-  return teamName ? `ELMT ${teamName} vs ${opponent}` : `ELMT vs ${opponent}`
+  return teamName ? `${withOrgPrefix(teamName)} vs ${opponent}` : `ELMT vs ${opponent}`
 }
 
 const toTask = (t: any): TaskLite => ({
@@ -47,6 +48,7 @@ export async function GET(request: NextRequest) {
   const role: string | null = u.role ?? null
   const isAdmin = access.isAdmin
   const limited = !access.canManagePeople
+  const scopeMatches = limited && access.departments.production === 'none'
   const teamIds = [...access.teamIds]
   const departments = departmentsFor(access)
 
@@ -54,6 +56,16 @@ export async function GET(request: NextRequest) {
   const nowIso = now.toISOString()
   const horizon = new Date(now.getTime() + UPCOMING_DAYS * 86_400_000).toISOString()
   const dayAgo = new Date(now.getTime() - 86_400_000).toISOString()
+  // A date-only deadline is midnight UTC in storage. It stays open through
+  // that local day, including the hours when UTC is already on tomorrow.
+  const offset = Number(request.nextUrl?.searchParams.get('offset') || 0)
+  const minutes = Number.isInteger(offset) && Math.abs(offset) <= 840 ? offset : 0
+  const today = new Date(now.getTime() - minutes * 60000).toISOString().slice(0, 10)
+  const pastDue: Where = { and: [
+    { dueDate: { less_than: nowIso } },
+    ...[today, nowIso.slice(0, 10)].filter((day, i, days) => day >= today && days.indexOf(day) === i)
+      .map(day => ({ dueDate: { not_equals: day + 'T00:00:00.000Z' } })),
+  ] }
   const openTask: Where[] = [{ status: { not_equals: 'complete' } }, { archived: { not_equals: true } }]
 
   const [mine, overdue, requests, matches, events] = await Promise.all([
@@ -68,7 +80,7 @@ export async function GET(request: NextRequest) {
     payload.count({
       collection: 'tasks',
       overrideAccess: true,
-      where: { and: [...openTask, { assignedTo: { contains: user.id } }, { dueDate: { less_than: nowIso } }] },
+      where: { and: [...openTask, { assignedTo: { contains: user.id } }, pastDue] },
     }),
     departments.length
       ? payload.find({
@@ -82,7 +94,7 @@ export async function GET(request: NextRequest) {
           },
         })
       : Promise.resolve({ docs: [] as any[] }),
-    limited && teamIds.length === 0
+    scopeMatches && teamIds.length === 0
       ? Promise.resolve({ docs: [] as any[] })
       : payload.find({
           collection: 'matches',
@@ -95,7 +107,11 @@ export async function GET(request: NextRequest) {
               { date: { greater_than_equal: nowIso } },
               { date: { less_than_equal: horizon } },
               { status: { equals: 'scheduled' } },
-              ...(limited ? [{ team: { in: teamIds } }] : []),
+              ...(scopeMatches ? [{ or: [
+                { team1Internal: { in: teamIds } },
+                { team2Internal: { in: teamIds } },
+                { team: { in: teamIds } },
+              ] }] : []),
             ],
           },
         }),
@@ -153,7 +169,7 @@ export async function GET(request: NextRequest) {
         overrideAccess: true,
         where: { and: [{ status: { equals: 'failed' } }, { startTime: { greater_than_equal: dayAgo } }] },
       }),
-      payload.count({ collection: 'tasks', overrideAccess: true, where: { and: [...openTask, { dueDate: { less_than: nowIso } }] } }),
+      payload.count({ collection: 'tasks', overrideAccess: true, where: { and: [...openTask, pastDue] } }),
     ])
     attention = { unresolvedErrors: errors.totalDocs, failedCronRuns24h: cron.totalDocs, overdueTasks: overdueAll.totalDocs }
   }

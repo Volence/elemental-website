@@ -1333,3 +1333,42 @@
     height: 32px;
   }
 }
+
+.build-tab__days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  border: 0;
+  padding: 0;
+  min-width: 0;
+  margin: 1rem 0;
+}
+
+.build-tab__days legend { margin-bottom: 0.5rem; font-weight: 600; }
+
+.build-tab__days button {
+  flex: 1 0 9rem;
+  padding: 0.65rem;
+  min-height: 40px;
+  background: rgba(255,255,255,0.04);
+  color: #e2e8f0;
+  border: 1px solid rgba(255,255,255,0.2);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.build-tab__days button[aria-pressed='true'] {
+  background: #083442;
+  color: #a7f3ff;
+  border-color: #00bcd4;
+}
+
+.build-tab__choice-status {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.68rem;
+  color: #abb3c2;
+}
+.build-tab__choice-status[data-status="Available"] { color: #63e4a7; }
+.build-tab__choice-status[data-status="Maybe"] { color: #ffc677; }
+.build-tab__choice-status[data-status="Absent"] { color: #ff9393; }

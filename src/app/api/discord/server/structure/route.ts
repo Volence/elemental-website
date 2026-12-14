@@ -1,3 +1,4 @@
+import { channelGroup } from '@/discord/channelTypes'
 import { NextRequest, NextResponse } from 'next/server'
 import { ensureDiscordClient } from '@/discord/bot'
 import { ChannelType } from 'discord.js'
@@ -75,6 +76,7 @@ export async function GET(request: NextRequest) {
           ChannelType.GuildAnnouncement,
           ChannelType.GuildForum,
           ChannelType.GuildStageVoice,
+          ChannelType.GuildMedia,
         ].includes(channel.type)
       ) {
         // It's a regular channel - store for second pass
@@ -101,14 +103,16 @@ export async function GET(request: NextRequest) {
     })
 
     // Sort categories and channels by position
+    const sortChannels = (a: { type: number; position: number }, b: typeof a) =>
+      Number(channelGroup(a.type) === 'voice') - Number(channelGroup(b.type) === 'voice') || a.position - b.position
     const sortedCategories = Array.from(categories.values())
       .sort((a, b) => a.position - b.position)
       .map((cat) => ({
         ...cat,
-        channels: cat.channels.sort((a: any, b: any) => a.position - b.position),
+        channels: cat.channels.sort(sortChannels),
       }))
 
-    uncategorized.sort((a, b) => a.position - b.position)
+    uncategorized.sort(sortChannels)
 
     // Get member count (use cached value, don't fetch all members - that's slow!)
     const memberCount = guild.memberCount

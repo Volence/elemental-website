@@ -14,9 +14,9 @@ export async function GET(
 ) {
   try {
     const { teamId: teamIdStr } = await params
-    const teamId = parseInt(teamIdStr)
+    const teamId = Number(teamIdStr)
     
-    if (isNaN(teamId)) {
+    if (!Number.isSafeInteger(teamId) || teamId <= 0) {
       return NextResponse.json(
         { error: 'Invalid team ID' },
         { status: 400 }
@@ -32,10 +32,11 @@ export async function GET(
         and: [
           { team: { equals: teamId } },
           { isActive: { equals: false } },
+          { hideHistoricalData: { not_equals: true } },
         ],
       },
       depth: 1, // Populate faceitLeague for league name
-      limit: 50,
+      pagination: false,
       sort: '-archivedAt', // Most recent first
     })
     
@@ -45,8 +46,8 @@ export async function GET(
       const archivedMatches = season.archivedMatches || []
       
       // Count wins/losses from archived matches
-      const wins = archivedMatches.filter((m: any) => m.result === 'win').length
-      const losses = archivedMatches.filter((m: any) => m.result === 'loss').length
+      const wins = standings.wins ?? archivedMatches.filter((m: any) => m.result === 'win').length
+      const losses = standings.losses ?? archivedMatches.filter((m: any) => m.result === 'loss').length
       
       return {
         id: season.id,
@@ -60,7 +61,7 @@ export async function GET(
         losses,
         rank: standings.currentRank || null,
         totalTeams: standings.totalTeams || null,
-        points: standings.points || null,
+        points: standings.points ?? null,
         archivedAt: season.archivedAt,
         matches: archivedMatches.map((match: any) => ({
           date: match.matchDate,

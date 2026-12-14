@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { remapOnboarding, type SourceOnboarding } from '@/discord/services/onboardingCopy'
+import { onboardingIds, remapOnboarding, type SourceOnboarding } from '@/discord/services/onboardingCopy'
 
 const source: SourceOnboarding = {
   enabled: true,
@@ -96,4 +96,10 @@ describe('remapOnboarding', () => {
     const promptTitles = out.prompts.map((p) => p.title)
     expect(promptTitles).toEqual(['Pick your region']) // 'All Empty' removed
   })
+})
+
+it('rejects ambiguous onboarding destinations without blocking unrelated duplicates', () => {
+  const options = [{ id: '1', name: 'Staff' }, { id: '2', name: 'Staff' }, { id: '3', name: 'Player' }]
+  expect(() => onboardingIds(options, ['Staff'])).toThrow(/Staff/)
+  expect(onboardingIds(options, ['Player']).get('Player')).toBe('3')
 })

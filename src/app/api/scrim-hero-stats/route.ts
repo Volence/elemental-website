@@ -1,9 +1,11 @@
+import { Prisma } from '../../../../generated/prisma/client'
+import { finalStats, finalStatsSql, healingRate } from '@/lib/scrim-parser/final-stats'
 import { NextRequest, NextResponse } from 'next/server'
 import prisma from '@/lib/prisma'
 import { round } from '@/lib/scrim-parser/utils'
 import { loadHeroPortraits, heroNameToSlug } from '@/lib/scrim-parser/heroIcons'
 import { getRoleForHero, heroBaseName } from '@/lib/scrim-parser/heroes'
-import { heroKeySql, heroKeyWhere } from '@/lib/scrim-parser/hero-era'
+import { heroKeySql } from '@/lib/scrim-parser/hero-era'
 import { getUserScope } from '@/access/scrimScope'
 
 // ────────────────────────────────────────────────────────────────────────
@@ -27,39 +29,7 @@ type HeroListRow = {
   total_time: number
 }
 
-type HeroStatRow = {
-  mapDataId: number
-  player_name: string
-  player_team: string
-  player_hero: string
-  eliminations: number
-  final_blows: number
-  deaths: number
-  hero_damage_dealt: number
-  healing_dealt: number
-  hero_time_played: number
-  all_damage_dealt: number
-  barrier_damage_dealt: number
-  healing_received: number
-  self_healing: number
-  damage_taken: number
-  damage_blocked: number
-  defensive_assists: number
-  offensive_assists: number
-  ultimates_earned: number
-  ultimates_used: number
-  solo_kills: number
-  objective_kills: number
-  environmental_kills: number
-  environmental_deaths: number
-  weapon_accuracy: number
-  multikill_best: number
-  multikills: number
-  scoped_accuracy: number
-  critical_hits: number
-  shots_fired: number
-  shots_hit: number
-}
+type HeroStatRow = Awaited<ReturnType<typeof finalStats>>[number]
 
 type MapInfoRow = {
   mapDataId: number
@@ -81,15 +51,13 @@ type TeamInfo = {
   isOurTeam: boolean
 }
 
-async function buildTeamMapping(): Promise<{
-  teams: TeamInfo[]
-  rawToDisplay: Map<string, string>
-  ourTeamRaws: Set<string>
-}> {
+async function buildTeamMapping(ids: number[] | null): Promise<TeamInfo[]> {
+  const allowed = ids ? Prisma.sql`AND ps."scrimId" = ANY(${ids}::int[])` : Prisma.empty
   // 1. Get all distinct raw team names
   const rawTeamRows = await prisma.$queryRaw<Array<{ player_team: string }>>`
-    SELECT DISTINCT player_team FROM scrim_player_stats
+    SELECT DISTINCT player_team FROM scrim_player_stats ps
     WHERE hero_time_played > 0 AND player_team IS NOT NULL AND player_team != ''
+      ${allowed}
     ORDER BY player_team
   `
 
@@ -107,24 +75,25 @@ async function buildTeamMapping(): Promise<{
       WHERE (s."payloadTeamId" IS NOT NULL OR s."payloadTeamId2" IS NOT NULL)
         AND ps.player_team IS NOT NULL
         AND ps.player_team != ''
+        ${allowed}
     `
     for (const row of scrimTeams) {
       // Map raw team name if it contains the Payload team name (case-insensitive)
-      if (row.raw_team.toLowerCase().includes(row.team_name.toLowerCase())) {
+      // Prefer a specific name like ELMT Inferno over the shared ELMT prefix.
+      const raw = row.raw_team.trim().toLowerCase()
+      const name = row.team_name.trim().toLowerCase()
+      if (raw === name || (name !== 'elmt' && raw.includes(name) &&
+          (rawToPayload.get(row.raw_team)?.teamName.length ?? 0) < name.length)) {
         rawToPayload.set(row.raw_team, { teamId: row.team_id, teamName: row.team_name })
       }
     }
   } catch { /* skip if query fails */ }
 
   // 3. Build categorized team list
-  const rawToDisplay = new Map<string, string>()
-  const ourTeamRaws = new Set<string>()
-  const teams: TeamInfo[] = rawTeamRows.map(r => {
+  return rawTeamRows.map(r => {
     const payloadInfo = rawToPayload.get(r.player_team)
     const displayName = payloadInfo?.teamName ?? r.player_team
     const isOurTeam = !!payloadInfo
-    rawToDisplay.set(r.player_team, displayName)
-    if (isOurTeam) ourTeamRaws.add(r.player_team)
     return {
       rawName: r.player_team,
       displayName,
@@ -132,8 +101,6 @@ async function buildTeamMapping(): Promise<{
       isOurTeam,
     }
   })
-
-  return { teams, rawToDisplay, ourTeamRaws }
 }
 
 /** Get scrim IDs that belong to the given Payload team IDs (parameterized) */
@@ -174,16 +141,17 @@ export async function GET(req: NextRequest) {
           ).map((r) => r.id)
         : []
       scopedScrimIds = [...new Set([...teamScrimIds, ...externalIds])]
-      if (scopedScrimIds.length === 0) {
-        return NextResponse.json({ heroes: [], teams: [] })
-      }
     }
 
-    if (!hero) {
-      return getHeroList(range, team, scopedScrimIds, scope)
-    }
-
-    return getHeroDetail(hero, range, team, scopedScrimIds, scope)
+    const allTeams = await buildTeamMapping(scopedScrimIds)
+    const teams = scope.isFullAccess ? allTeams
+      : allTeams.filter(t => t.payloadTeamId !== null && scope.teamIds.includes(t.payloadTeamId))
+    const names = team === 'all' ? null
+      : teams.filter(t => t.displayName === team || t.rawName === team).map(t => t.rawName)
+    const filter = heroFilter(range, scopedScrimIds, names)
+    return hero
+      ? await getHeroDetail(hero, filter, teams, names)
+      : await getHeroList(filter, teams)
   } catch (err) {
     console.error('[scrim-hero-stats] Error:', err)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
@@ -192,166 +160,46 @@ export async function GET(req: NextRequest) {
 
 // ── Hero List ────────────────────────────────────────────
 
-async function getHeroList(range: string, team: string, scopedScrimIds: number[] | null, scope: Awaited<ReturnType<typeof getUserScope>>) {
-  const { teams: allTeams } = await buildTeamMapping()
-
-  // For scoped users, filter team list to only their own teams
-  const teams = (scope && !scope.isFullAccess)
-    ? allTeams.filter(t => t.isOurTeam && t.payloadTeamId !== null && scope.teamIds.includes(t.payloadTeamId))
-    : allTeams
-
-  // Pre-compute eligible mapDataIds based on range, team, and scope filters
-  // This replaces the dynamic SQL string composition with parameterized queries
-  let eligibleMapIds: number[] | null = null
-
-  // Step 1: Get map IDs filtered by range and scope
-  if (range === 'last7d') {
-    const cutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)
-    if (scopedScrimIds) {
-      const rows = await prisma.$queryRaw<Array<{ id: number }>>`
-        SELECT ps."mapDataId" as id
-        FROM scrim_player_stats ps
-        JOIN scrim_map_data md ON md.id = ps."mapDataId"
-        WHERE ps.hero_time_played > 0
-          AND md."createdAt" >= ${cutoff}
-          AND ps."scrimId" = ANY(${scopedScrimIds}::int[])
-        GROUP BY ps."mapDataId"
-      `
-      eligibleMapIds = rows.map(r => r.id)
-    } else {
-      const rows = await prisma.$queryRaw<Array<{ id: number }>>`
-        SELECT ps."mapDataId" as id
-        FROM scrim_player_stats ps
-        JOIN scrim_map_data md ON md.id = ps."mapDataId"
-        WHERE ps.hero_time_played > 0 AND md."createdAt" >= ${cutoff}
-        GROUP BY ps."mapDataId"
-      `
-      eligibleMapIds = rows.map(r => r.id)
-    }
-  } else if (range === 'last30d') {
-    const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
-    if (scopedScrimIds) {
-      const rows = await prisma.$queryRaw<Array<{ id: number }>>`
-        SELECT ps."mapDataId" as id
-        FROM scrim_player_stats ps
-        JOIN scrim_map_data md ON md.id = ps."mapDataId"
-        WHERE ps.hero_time_played > 0
-          AND md."createdAt" >= ${cutoff}
-          AND ps."scrimId" = ANY(${scopedScrimIds}::int[])
-        GROUP BY ps."mapDataId"
-      `
-      eligibleMapIds = rows.map(r => r.id)
-    } else {
-      const rows = await prisma.$queryRaw<Array<{ id: number }>>`
-        SELECT ps."mapDataId" as id
-        FROM scrim_player_stats ps
-        JOIN scrim_map_data md ON md.id = ps."mapDataId"
-        WHERE ps.hero_time_played > 0 AND md."createdAt" >= ${cutoff}
-        GROUP BY ps."mapDataId"
-      `
-      eligibleMapIds = rows.map(r => r.id)
-    }
-  } else if (range === 'last10' || range === 'last20') {
-    const limit = range === 'last10' ? 10 : 20
-    if (scopedScrimIds) {
-      const scrimRows = await prisma.$queryRaw<Array<{ id: number }>>`
-        SELECT id FROM scrim_scrims
-        WHERE id = ANY(${scopedScrimIds}::int[])
-        ORDER BY date DESC LIMIT ${limit}
-      `
-      const limitedScrimIds = scrimRows.map(r => r.id)
-      const rows = await prisma.$queryRaw<Array<{ id: number }>>`
-        SELECT DISTINCT ps."mapDataId" as id
-        FROM scrim_player_stats ps
-        WHERE ps.hero_time_played > 0 AND ps."scrimId" = ANY(${limitedScrimIds}::int[])
-      `
-      eligibleMapIds = rows.map(r => r.id)
-    } else {
-      const scrimRows = await prisma.$queryRaw<Array<{ id: number }>>`
-        SELECT id FROM scrim_scrims ORDER BY date DESC LIMIT ${limit}
-      `
-      const limitedScrimIds = scrimRows.map(r => r.id)
-      const rows = await prisma.$queryRaw<Array<{ id: number }>>`
-        SELECT DISTINCT ps."mapDataId" as id
-        FROM scrim_player_stats ps
-        WHERE ps.hero_time_played > 0 AND ps."scrimId" = ANY(${limitedScrimIds}::int[])
-      `
-      eligibleMapIds = rows.map(r => r.id)
-    }
-  } else if (scopedScrimIds) {
-    // 'all' range but with scope
-    const rows = await prisma.$queryRaw<Array<{ id: number }>>`
-      SELECT DISTINCT ps."mapDataId" as id
-      FROM scrim_player_stats ps
-      WHERE ps.hero_time_played > 0 AND ps."scrimId" = ANY(${scopedScrimIds}::int[])
-    `
-    eligibleMapIds = rows.map(r => r.id)
+// Choose recent scrims before filtering by hero. A hero absent in the last ten
+// scrims must not silently reach back to ten older appearances on the detail page.
+function heroFilter(range: string, ids: number[] | null, names: string[] | null): Prisma.Sql {
+  const scrims = [Prisma.sql`TRUE`]
+  if (ids) scrims.push(Prisma.sql`s.id = ANY(${ids}::int[])`)
+  if (range === 'last7d' || range === 'last30d') {
+    const days = range === 'last7d' ? 7 : 30
+    scrims.push(Prisma.sql`s.date >= ${new Date(Date.now() - days * 86400000)}`)
   }
-
-  // Step 2: Apply team filter to eligible map IDs
-  let teamFilteredMapIds = eligibleMapIds
-  if (team && team !== 'all') {
-    const matchingRawNames = teams
-      .filter(t => t.displayName === team || t.rawName === team)
-      .map(t => t.rawName)
-    if (matchingRawNames.length > 0) {
-      if (teamFilteredMapIds) {
-        const rows = await prisma.$queryRaw<Array<{ id: number }>>`
-          SELECT DISTINCT ps."mapDataId" as id
-          FROM scrim_player_stats ps
-          WHERE ps.hero_time_played > 0
-            AND ps.player_team = ANY(${matchingRawNames}::text[])
-            AND ps."mapDataId" = ANY(${teamFilteredMapIds}::int[])
-        `
-        teamFilteredMapIds = rows.map(r => r.id)
-      } else {
-        const rows = await prisma.$queryRaw<Array<{ id: number }>>`
-          SELECT DISTINCT ps."mapDataId" as id
-          FROM scrim_player_stats ps
-          WHERE ps.hero_time_played > 0
-            AND ps.player_team = ANY(${matchingRawNames}::text[])
-        `
-        teamFilteredMapIds = rows.map(r => r.id)
-      }
-    }
+  const recent = range === 'last10' || range === 'last20'
+  if (recent && names) {
+    scrims.push(Prisma.sql`EXISTS (
+      SELECT 1 FROM scrim_player_stats side
+      WHERE side."scrimId" = s.id AND side.player_team = ANY(${names}::text[])
+    )`)
   }
+  const limit = recent ? Prisma.sql`ORDER BY s.date DESC, s.id DESC LIMIT ${range === 'last10' ? 10 : 20}` : Prisma.empty
+  // A map contains both teams. Restrict the individual rows as well as the scrims.
+  const side = names ? Prisma.sql`AND ps.player_team = ANY(${names}::text[])` : Prisma.empty
+  return Prisma.sql`ps."scrimId" IN (
+    SELECT s.id FROM scrim_scrims s WHERE ${Prisma.join(scrims, ' AND ')} ${limit}
+  ) ${side}`
+}
 
-  // Step 3: Run the aggregation query (parameterized)
-  let rows: HeroListRow[]
-  if (teamFilteredMapIds) {
-    rows = await prisma.$queryRaw<HeroListRow[]>`
+async function getHeroList(filter: Prisma.Sql, teams: TeamInfo[]) {
+  const rows = await prisma.$queryRaw<HeroListRow[]>`
       SELECT
         ${heroKeySql('ps', 'player_hero')} as player_hero,
         COUNT(DISTINCT ps."mapDataId") as total_maps,
         SUM(ps.eliminations) as total_elims,
         SUM(ps.deaths) as total_deaths,
         SUM(ps.hero_damage_dealt) as total_damage,
-        SUM(ps.healing_dealt) as total_healing,
+        SUM(ps.credited_healing) as total_healing,
         SUM(ps.final_blows) as total_fb,
         SUM(ps.hero_time_played) as total_time
-      FROM scrim_player_stats ps
-      WHERE ps.hero_time_played > 0
-        AND ps."mapDataId" = ANY(${teamFilteredMapIds}::int[])
-      GROUP BY 1
-      ORDER BY total_maps DESC, total_time DESC
-    `
-  } else {
-    rows = await prisma.$queryRaw<HeroListRow[]>`
-      SELECT
-        ${heroKeySql('ps', 'player_hero')} as player_hero,
-        COUNT(DISTINCT ps."mapDataId") as total_maps,
-        SUM(ps.eliminations) as total_elims,
-        SUM(ps.deaths) as total_deaths,
-        SUM(ps.hero_damage_dealt) as total_damage,
-        SUM(ps.healing_dealt) as total_healing,
-        SUM(ps.final_blows) as total_fb,
-        SUM(ps.hero_time_played) as total_time
-      FROM scrim_player_stats ps
+      FROM (${finalStatsSql(filter)}) ps
       WHERE ps.hero_time_played > 0
       GROUP BY 1
       ORDER BY total_maps DESC, total_time DESC
     `
-  }
 
   const portraits = await loadHeroPortraits()
 
@@ -373,41 +221,16 @@ async function getHeroList(range: string, team: string, scopedScrimIds: number[]
 
 // ── Hero Detail ──────────────────────────────────────────
 
-async function getHeroDetail(hero: string, range: string, team: string, scopedScrimIds: number[] | null, scope: Awaited<ReturnType<typeof getUserScope>>) {
-  // Resolve team filter
-  let teamWhere: Record<string, unknown> = {}
-  if (team && team !== 'all') {
-    const { teams } = await buildTeamMapping()
-    const matchingRaws = teams
-      .filter(t => t.displayName === team || t.rawName === team)
-      .map(t => t.rawName)
-    if (matchingRaws.length === 1) {
-      teamWhere = { player_team: matchingRaws[0] }
-    } else if (matchingRaws.length > 1) {
-      teamWhere = { player_team: { in: matchingRaws } }
-    }
-  }
-
-  // Add scrim scope for non-full-access users (reuse pre-computed scrim IDs)
-  const scrimIdFilter = scopedScrimIds
-    ? { scrimId: { in: scopedScrimIds } }
-    : {}
-
-  // `hero` is a stats name: pre-Season 5 Sombra is its own entry (see heroKeyAt)
-  const heroWhere = await heroKeyWhere(hero)
+async function getHeroDetail(hero: string, filter: Prisma.Sql, teams: TeamInfo[], names: string[] | null) {
   const gameHero = heroBaseName(hero)
-  const heroStats = await prisma.scrimPlayerStat.findMany({
-    where: { AND: [heroWhere, { hero_time_played: { gt: 0 }, ...teamWhere, ...scrimIdFilter }] },
-    orderBy: { mapDataId: 'asc' },
-  }) as unknown as HeroStatRow[]
-
-  if (heroStats.length === 0) {
-    return NextResponse.json({ error: 'Hero not found or no data for selected filters' }, { status: 404 })
+  const rows = await finalStats(Prisma.sql`${filter} AND ps.player_hero = ${gameHero}
+    AND ${heroKeySql('ps', 'player_hero')} = ${hero}`)
+  const filteredStats = rows.filter(row => row.hero_time_played > 0)
+  if (filteredStats.length === 0) {
+    return NextResponse.json({ error: 'No data for this hero with the selected filters', teams }, { status: 404 })
   }
 
-  // Get map info for each map
-  const allMapDataIds = [...new Set(heroStats.map((s) => s.mapDataId))]
-
+  const mapDataIds = [...new Set(filteredStats.map(s => s.mapDataId))]
   const mapInfoResults = await prisma.$queryRaw<MapInfoRow[]>`
     SELECT
       md.id as "mapDataId",
@@ -419,7 +242,7 @@ async function getHeroDetail(hero: string, range: string, team: string, scopedSc
     JOIN scrim_maps sm ON md."mapId" = sm.id
     JOIN scrim_scrims s ON sm."scrimId" = s.id
     JOIN scrim_match_starts ms ON ms."mapDataId" = md.id
-    WHERE md.id = ANY(${allMapDataIds}::int[])
+    WHERE md.id = ANY(${mapDataIds}::int[])
     GROUP BY md.id, ms.map_name, ms.map_type, s.name, s.date, s.id
   `
 
@@ -435,44 +258,6 @@ async function getHeroDetail(hero: string, range: string, team: string, scopedSc
       },
     ])
   )
-
-  // Apply range filter
-  const sortedMapIds = [...mapInfoMap.entries()]
-    .sort((a, b) => new Date(b[1].scrimDate).getTime() - new Date(a[1].scrimDate).getTime())
-    .map(([id]) => id)
-
-  let filteredMapIds: Set<number>
-  if (range === 'last10') {
-    // Get last 10 distinct scrims
-    const scrimIds = [...new Set(sortedMapIds.map(id => mapInfoMap.get(id)!.scrimId))]
-    const recentScrimIds = new Set(scrimIds.slice(0, 10))
-    filteredMapIds = new Set(sortedMapIds.filter(id => recentScrimIds.has(mapInfoMap.get(id)!.scrimId)))
-  } else if (range === 'last20') {
-    const scrimIds = [...new Set(sortedMapIds.map(id => mapInfoMap.get(id)!.scrimId))]
-    const recentScrimIds = new Set(scrimIds.slice(0, 20))
-    filteredMapIds = new Set(sortedMapIds.filter(id => recentScrimIds.has(mapInfoMap.get(id)!.scrimId)))
-  } else if (range === 'last7d') {
-    const cutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)
-    filteredMapIds = new Set(sortedMapIds.filter(id => {
-      const info = mapInfoMap.get(id)
-      return info && new Date(info.scrimDate) >= cutoff
-    }))
-  } else if (range === 'last30d') {
-    const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
-    filteredMapIds = new Set(sortedMapIds.filter(id => {
-      const info = mapInfoMap.get(id)
-      return info && new Date(info.scrimDate) >= cutoff
-    }))
-  } else {
-    filteredMapIds = new Set(sortedMapIds)
-  }
-
-  const filteredStats = heroStats.filter(s => filteredMapIds.has(s.mapDataId))
-  const mapDataIds = [...filteredMapIds]
-
-  if (filteredStats.length === 0) {
-    return NextResponse.json({ error: 'No data for selected range' }, { status: 404 })
-  }
 
   // ── Career totals ──
   const totalTime = filteredStats.reduce((a, s) => a + s.hero_time_played, 0)
@@ -492,13 +277,15 @@ async function getHeroDetail(hero: string, range: string, team: string, scopedSc
   const totalUltsUsed = filteredStats.reduce((a, s) => a + s.ultimates_used, 0)
 
   // ── Top players on this hero ──
-  const playerAgg = new Map<string, { maps: Set<number>; elims: number; deaths: number; damage: number; healing: number; time: number; fb: number }>()
+  const playerAgg = new Map<string, { maps: Set<number>; elims: number; deaths: number; damage: number; healing: number; recordedTime: number; missing: number; time: number; fb: number }>()
   for (const s of filteredStats) {
-    const existing = playerAgg.get(s.player_name) ?? { maps: new Set(), elims: 0, deaths: 0, damage: 0, healing: 0, time: 0, fb: 0 }
+    const existing = playerAgg.get(s.player_name) ?? { maps: new Set(), elims: 0, deaths: 0, damage: 0, healing: 0, recordedTime: 0, missing: 0, time: 0, fb: 0 }
     existing.maps.add(s.mapDataId)
     existing.elims += s.eliminations
     existing.deaths += s.deaths
     existing.damage += s.hero_damage_dealt
+    if (s.healingMissing) existing.missing++
+    else existing.recordedTime += s.hero_time_played
     existing.healing += s.healing_dealt
     existing.time += s.hero_time_played
     existing.fb += s.final_blows
@@ -515,7 +302,8 @@ async function getHeroDetail(hero: string, range: string, team: string, scopedSc
         elimsPer10: round(s.elims * pt10),
         deathsPer10: round(s.deaths * pt10),
         damagePer10: round(s.damage * pt10),
-        healingPer10: round(s.healing * pt10),
+        healingPer10: s.recordedTime ? round(s.healing * 600 / s.recordedTime) : 0,
+        healingUnavailable: s.missing > 0 && !s.healing,
         fbPer10: round(s.fb * pt10),
       }
     })
@@ -559,21 +347,23 @@ async function getHeroDetail(hero: string, range: string, team: string, scopedSc
       return {
         scrimDate: sg.scrimDate,
         scrimName: sg.scrimName,
-        mapCount: sg.stats.length,
+        mapCount: new Set(sg.stats.map(row => row.mapDataId)).size,
         elimsPer10: round(sg.stats.reduce((a, s) => a + s.eliminations, 0) * st10),
         fbPer10: round(sg.stats.reduce((a, s) => a + s.final_blows, 0) * st10),
         deathsPer10: round(sg.stats.reduce((a, s) => a + s.deaths, 0) * st10),
         damagePer10: round(sg.stats.reduce((a, s) => a + s.hero_damage_dealt, 0) * st10),
-        healingPer10: round(sg.stats.reduce((a, s) => a + s.healing_dealt, 0) * st10),
+        healingPer10: healingRate(sg.stats),
       }
     })
 
   // ── Hero matchups ──
+  const attacking = names ? Prisma.sql`AND attacker_team = ANY(${names}::text[])` : Prisma.empty
+  const defending = names ? Prisma.sql`AND victim_team = ANY(${names}::text[])` : Prisma.empty
   const [killedMost, diedToMost] = await Promise.all([
     prisma.$queryRaw<Array<{ hero: string; count: bigint }>>`
       SELECT ${heroKeySql('k', 'victim_hero')} as hero, COUNT(*) as count
       FROM scrim_kills k
-      WHERE k.attacker_hero = ${gameHero}
+      WHERE k.attacker_hero = ${gameHero} ${attacking}
         AND k."mapDataId" = ANY(${mapDataIds}::int[])
         AND k.event_ability != 'Resurrect'
       GROUP BY 1
@@ -583,7 +373,7 @@ async function getHeroDetail(hero: string, range: string, team: string, scopedSc
     prisma.$queryRaw<Array<{ hero: string; count: bigint }>>`
       SELECT ${heroKeySql('k', 'attacker_hero')} as hero, COUNT(*) as count
       FROM scrim_kills k
-      WHERE k.victim_hero = ${gameHero}
+      WHERE k.victim_hero = ${gameHero} ${defending}
         AND k."mapDataId" = ANY(${mapDataIds}::int[])
         AND k.event_ability != 'Resurrect'
       GROUP BY 1
@@ -601,7 +391,7 @@ async function getHeroDetail(hero: string, range: string, team: string, scopedSc
   const fbByMethod = await prisma.$queryRaw<Array<{ method: string; count: bigint }>>`
     SELECT event_ability as method, COUNT(*) as count
     FROM scrim_kills
-    WHERE attacker_hero = ${gameHero}
+    WHERE attacker_hero = ${gameHero} ${attacking}
       AND "mapDataId" = ANY(${mapDataIds}::int[])
       AND event_ability != 'Resurrect'
       AND event_ability != '0'
@@ -619,6 +409,7 @@ async function getHeroDetail(hero: string, range: string, team: string, scopedSc
   const portraits = await loadHeroPortraits()
 
   return NextResponse.json({
+    teams,
     hero: {
       name: hero,
       portrait: portraits.get(heroNameToSlug(hero)) ?? null,
@@ -635,7 +426,8 @@ async function getHeroDetail(hero: string, range: string, team: string, scopedSc
       elimsPer10: round(totalElims * t10),
       deathsPer10: round(totalDeaths * t10),
       damagePer10: round(totalDamage * t10),
-      healingPer10: round(totalHealing * t10),
+      healingPer10: healingRate(filteredStats),
+      partialHealing: filteredStats.some(row => row.healingMissing),
       fbPer10: round(totalFB * t10),
       shotsFired: totalShotsFired,
       shotsHit: totalShotsHit,

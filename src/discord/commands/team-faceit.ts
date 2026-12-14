@@ -1,3 +1,4 @@
+import { commandTeam, teamColor } from '../utils/matchCommands'
 import type { ChatInputCommandInteraction } from 'discord.js'
 import { EmbedBuilder } from 'discord.js'
 import { getPayload } from 'payload'
@@ -9,26 +10,9 @@ export async function handleTeamFaceit(interaction: ChatInputCommandInteraction)
   try {
     await interaction.deferReply()
 
-    // Fetch team from database
     const payload = await getPayload({ config: configPromise })
-    const teamResult = await payload.find({
-      collection: 'teams',
-      where: {
-        slug: {
-          equals: teamSlug,
-        },
-      },
-      limit: 1,
-    })
-
-    if (!teamResult.docs.length) {
-      await interaction.editReply({
-        content: `❌ Team not found: \`${teamSlug}\``,
-      })
-      return
-    }
-
-    const team = teamResult.docs[0]
+    const team = await commandTeam(payload, interaction, teamSlug)
+    if (!team) return
 
     // Check if team has FaceIt enabled
     if (!team.faceitEnabled || !team.faceitTeamId) {
@@ -45,16 +29,14 @@ export async function handleTeamFaceit(interaction: ChatInputCommandInteraction)
         team: {
           equals: team.id,
         },
-        isActive: {
-          equals: true,
-        },
+        or: [{ isActive: { equals: true } }, { inPlayoffs: { equals: true } }],
       },
-      limit: 1,
+      sort: '-createdAt', depth: 0, pagination: false,
     })
 
     const embed = new EmbedBuilder()
       .setTitle(`Faceit Stats • ${team.name}`)
-      .setColor(team.brandingPrimary ? parseInt(team.brandingPrimary.replace('#', ''), 16) : 0xe67e22)
+      .setColor(teamColor(team.brandingPrimary, 0xe67e22))
 
     // Add team logo
     if (team.logo) {
@@ -68,7 +50,8 @@ export async function handleTeamFaceit(interaction: ChatInputCommandInteraction)
     if (!seasons.docs.length) {
       embed.setDescription('No active FaceIt season found.')
     } else {
-      const season = seasons.docs[0]
+      const season = seasons.docs.find(s => s.isActive) ?? seasons.docs[0]
+      const playoff = seasons.docs.find(s => s.inPlayoffs)
       const standings = season.standings || {}
 
       // Build stats description
@@ -93,7 +76,10 @@ export async function handleTeamFaceit(interaction: ChatInputCommandInteraction)
       stats.push(`**Record**\n${wins}W - ${losses}L`)
 
       // Win rate
-      const totalGames = wins + losses
+      if (playoff) {
+        stats.push(`**Playoffs**\n${playoff.playoffStandings?.wins ?? 0}W - ${playoff.playoffStandings?.losses ?? 0}L`)
+      }
+      const totalGames = wins + losses + (standings.ties ?? 0)
       if (totalGames > 0) {
         const winRate = ((wins / totalGames) * 100).toFixed(1)
         stats.push(`**Win Rate**\n${winRate}%`)
@@ -107,7 +93,7 @@ export async function handleTeamFaceit(interaction: ChatInputCommandInteraction)
       }
 
       // Points from standings
-      if (standings.points !== undefined) {
+      if (standings.points != null) {
         stats.push(`**Points**\n${standings.points}`)
       }
 

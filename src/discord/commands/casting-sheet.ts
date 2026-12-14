@@ -1,3 +1,8 @@
+import { fetchStageStandings } from '@/utilities/faceitApi'
+import { commandTeam, matchDay, perspective, sendEmbeds, teamColor, teamMatches } from '../utils/matchCommands'
+import type { Match } from '@/payload-types'
+import { ON_BROADCAST_SCHEDULE, relId } from '@/utilities/productionCoverage'
+import { withOrgPrefix } from '@/utilities/teamName'
 import type { ChatInputCommandInteraction } from 'discord.js'
 import { EmbedBuilder } from 'discord.js'
 import { getPayload } from 'payload'
@@ -11,116 +16,34 @@ export async function handleCastingSheet(interaction: ChatInputCommandInteractio
 
     const payload = await getPayload({ config: configPromise })
 
-    // Build match-day window: 08:00 UTC today -> 08:00 UTC tomorrow
-    const now = new Date()
-    const startOfDay = new Date(now)
-    startOfDay.setUTCHours(8, 0, 0, 0)
-    if (now.getUTCHours() < 8) {
-      startOfDay.setUTCDate(startOfDay.getUTCDate() - 1)
-    }
-    const endOfDay = new Date(startOfDay)
-    endOfDay.setUTCDate(endOfDay.getUTCDate() + 1)
-
-    let matchDocs: any[]
-
-    if (teamSlug) {
-      // If a team name is provided, find that team's match
-      const teamResult = await payload.find({
-        collection: 'teams',
-        where: { slug: { equals: teamSlug } },
-        limit: 1,
-        depth: 2,
-      })
-
-      if (!teamResult.docs.length) {
-        await interaction.editReply({ content: `Team not found: \`${teamSlug}\`` })
-        return
-      }
-
-      const team = teamResult.docs[0]
-
-      const matches = await payload.find({
-        collection: 'matches',
-        where: {
-          and: [
-            { date: { greater_than_equal: startOfDay.toISOString() } },
-            { date: { less_than_equal: endOfDay.toISOString() } },
-            { status: { not_equals: 'cancelled' } },
-            {
-              or: [
-                { team1Internal: { equals: team.id } },
-                { team: { equals: team.id } },
-              ],
-            },
-          ],
-        },
-        limit: 5,
-        sort: 'date',
-        depth: 2,
-      })
-
-      matchDocs = matches.docs
-      if (!matchDocs.length) {
-        await interaction.editReply({
-          content: `No match found for **${team.name}** today.`,
-        })
-        return
-      }
-    } else {
-      // Auto-detect casted matches via production_workflow_coverage_status
-      const matches = await payload.find({
-        collection: 'matches',
-        where: {
-          and: [
-            { date: { greater_than_equal: startOfDay.toISOString() } },
-            { date: { less_than_equal: endOfDay.toISOString() } },
-            { status: { not_equals: 'cancelled' } },
-            { 'productionWorkflow.coverageStatus': { not_equals: 'none' } },
-          ],
-        },
-        limit: 10,
-        sort: 'date',
-        depth: 2,
-      })
-
-      matchDocs = matches.docs
-      if (!matchDocs.length) {
-        await interaction.editReply({
-          content: 'No casted matches found for today. Use `/casting-sheet team-name:` to look up a specific team.',
-        })
-        return
-      }
+    const day = matchDay()
+    const requested = teamSlug ? await commandTeam(payload, interaction, teamSlug) : null
+    if (teamSlug && !requested) return
+    const matches = await payload.find({
+      collection: 'matches',
+      where: { and: [
+        ...day.where,
+        ...(requested
+          ? [teamMatches(requested.id), { status: { not_equals: 'cancelled' } }]
+          : ON_BROADCAST_SCHEDULE),
+      ] },
+      sort: 'date', depth: 2, pagination: false,
+    })
+    if (!matches.docs.length) {
+      await interaction.editReply({ content: requested
+        ? `No match found for **${requested.name}** today.`
+        : 'No upcoming broadcasts on today’s production schedule. Use `/casting-sheet team-name:` to look up a specific team.' })
+      return
     }
 
     const embeds: EmbedBuilder[] = []
-
-    for (const match of matchDocs) {
-      const matchData = match as any
-
-      // Resolve team 1 (our team)
-      let team: any = null
-      if (matchData.team1Internal && typeof matchData.team1Internal === 'object') {
-        team = matchData.team1Internal
-      } else if (matchData.team && typeof matchData.team === 'object') {
-        team = matchData.team
-      }
-
+    for (const matchData of matches.docs as Match[]) {
+      const { team, opponent: opponentName, reverse } = perspective(matchData, requested?.id)
       if (!team) continue
-
-      // Get opponent name
-      let opponentName = 'Unknown Opponent'
-      if (matchData.team2Type === 'external' && matchData.team2External) {
-        opponentName = matchData.team2External
-      } else if (matchData.opponent) {
-        opponentName = matchData.opponent
-      } else if (matchData.team2Type === 'internal' && matchData.team2Internal) {
-        const t2 = matchData.team2Internal
-        opponentName = typeof t2 === 'object' ? t2.name : 'ELMT Team'
-      }
 
       const embed = new EmbedBuilder()
         .setTitle(`${team.discordEmoji || ''} ${team.name} vs ${opponentName} - Casting Sheet`.trim())
-        .setColor(team.brandingPrimary ? parseInt(team.brandingPrimary.replace('#', ''), 16) : 0x00d4aa)
+        .setColor(teamColor(team.brandingPrimary, 0x00d4aa))
 
       // --- Field 1: Our team roster ---
       const rosterLines: string[] = []
@@ -152,8 +75,8 @@ export async function handleCastingSheet(interaction: ChatInputCommandInteractio
       }
 
       embed.addFields({
-        name: `ELMT ${team.name}`,
-        value: rosterLines.length ? rosterLines.join('\n\n') : 'No roster found',
+        name: withOrgPrefix(team.name),
+        value: rosterLines.length ? rosterLines.join('\n\n').slice(0, 1024) : 'No roster found',
         inline: false,
       })
 
@@ -161,13 +84,16 @@ export async function handleCastingSheet(interaction: ChatInputCommandInteractio
       let ourSeason: any = null
       if (team.faceitEnabled) {
         try {
+          const linked = relId(matchData.faceitSeasonId)
           const seasons = await payload.find({
             collection: 'faceit-seasons',
             where: {
               team: { equals: team.id },
-              isActive: { equals: true },
+              ...(linked && !reverse
+                ? { id: { equals: linked } }
+                : matchData.isPlayoff ? { inPlayoffs: { equals: true } } : { isActive: { equals: true } }),
             },
-            limit: 1,
+            sort: '-createdAt', limit: 1,
             depth: 1,
           })
 
@@ -180,12 +106,16 @@ export async function handleCastingSheet(interaction: ChatInputCommandInteractio
             const total = standings.totalTeams
 
             const lines: string[] = []
+            if (matchData.isPlayoff && ourSeason.playoffStandings) {
+              const { wins, losses } = ourSeason.playoffStandings
+              lines.push(`Playoffs **${wins ?? 0}-${losses ?? 0}**`)
+            }
             lines.push(`Record: **${wins}-${losses}**`)
             if (rank && total) lines.push(`Rank: **#${rank}** of ${total}`)
             else if (rank) lines.push(`Rank: **#${rank}**`)
 
             embed.addFields({
-              name: `ELMT ${team.name} FaceIt`,
+              name: `${withOrgPrefix(team.name)} FaceIt`,
               value: lines.join('\n'),
               inline: false,
             })
@@ -202,20 +132,15 @@ export async function handleCastingSheet(interaction: ChatInputCommandInteractio
       let opponentLosses: number | null = null
       let opponentRank: number | null = null
 
-      if (ourSeason?.stageId) {
+      if (ourSeason?.stageId || ourSeason?.faceitLeague?.stageId) {
         try {
           const stageId = ourSeason.stageId
           const league = ourSeason.faceitLeague
           const resolvedStageId =
             typeof league === 'object' && league?.stageId ? league.stageId : stageId
 
-          const standingsUrl = `https://www.faceit.com/api/team-leagues/v2/standings?entityId=${resolvedStageId}&entityType=stage&offset=0&limit=100`
-          const standingsRes = await fetch(standingsUrl)
-
-          if (standingsRes.ok) {
-            const standingsData = (await standingsRes.json()) as any
-            const standingsArray: any[] = standingsData?.payload?.standings || []
-
+          if (resolvedStageId) {
+            const standingsArray = await fetchStageStandings(resolvedStageId, 5000)
             const opponentEntry = standingsArray.find((entry: any) => {
               const entryName = (entry.name || '').toLowerCase()
               return entryName === opponentName.toLowerCase()
@@ -225,9 +150,7 @@ export async function handleCastingSheet(interaction: ChatInputCommandInteractio
               opponentWins = opponentEntry.won ?? null
               opponentLosses = opponentEntry.lost ?? null
               opponentTeamId = opponentEntry.premade_team_id || null
-              // Rank is the position in the standings array (1-indexed)
-              const rankIndex = standingsArray.indexOf(opponentEntry)
-              opponentRank = rankIndex >= 0 ? rankIndex + 1 : null
+              opponentRank = opponentEntry.rank_start ?? null
             }
           }
         } catch {
@@ -241,6 +164,7 @@ export async function handleCastingSheet(interaction: ChatInputCommandInteractio
         try {
           const matchUrl = `https://open.faceit.com/data/v4/matches/${faceitMatchId}`
           const matchRes = await fetch(matchUrl, {
+            signal: AbortSignal.timeout(5000),
             headers: {
               Authorization: `Bearer ${process.env.FACEIT_API_KEY}`,
             },
@@ -259,11 +183,8 @@ export async function handleCastingSheet(interaction: ChatInputCommandInteractio
             }
             if (!opponentFaction) {
               const ourFaceitTeamId = ourSeason?.faceitTeamId
-              if (ourFaceitTeamId) {
-                opponentFaction = faction1?.team_id === ourFaceitTeamId ? faction2 : faction1
-              } else {
-                opponentFaction = faction2
-              }
+              if (ourFaceitTeamId && faction1?.team_id === ourFaceitTeamId) opponentFaction = faction2
+              if (ourFaceitTeamId && faction2?.team_id === ourFaceitTeamId) opponentFaction = faction1
             }
 
             const roster = opponentFaction?.roster || []
@@ -271,7 +192,7 @@ export async function handleCastingSheet(interaction: ChatInputCommandInteractio
               const playerNames = roster.map((p: any) => p.nickname || 'Unknown')
               embed.addFields({
                 name: opponentName,
-                value: playerNames.join('\n'),
+                value: playerNames.join('\n').slice(0, 1024),
                 inline: false,
               })
             } else {
@@ -328,8 +249,7 @@ export async function handleCastingSheet(interaction: ChatInputCommandInteractio
       return
     }
 
-    // Discord allows up to 10 embeds per message
-    await interaction.editReply({ embeds: embeds.slice(0, 10) })
+    await sendEmbeds(interaction, embeds)
   } catch (error) {
     console.error('Error handling casting-sheet command:', error)
     if (interaction.deferred) {

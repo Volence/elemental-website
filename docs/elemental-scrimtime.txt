@@ -295,7 +295,7 @@ rule("Settings: Log Options")
 		Global.Logs_TrackUltimates = Workshop Setting Toggle(Custom String("6. Log Generator"), Custom String("Ultimates"), True, 6);
 		Global.Logs_TrackAbilities = Workshop Setting Toggle(Custom String("6. Log Generator"), Custom String("Abilities*"), False, 7);
 		Global.Logs_TrackDamage = Workshop Setting Toggle(Custom String("6. Log Generator"), Custom String("Damage*"), False, 8);
-		Global.Logs_TrackHealing = Workshop Setting Toggle(Custom String("6. Log Generator"), Custom String("Healing*"), False, 9);
+		Global.Logs_TrackHealing = Workshop Setting Toggle(Custom String("6. Log Generator"), Custom String("Healing*"), True, 9);
 		Global.Logs_TrackDvaDemechs = Workshop Setting Toggle(Custom String("6. Log Generator"), Custom String("D.Va Demechs & Remechs"),
 			True, 10);
 		Global.Logs_TrackEchoDuplicates = Workshop Setting Toggle(Custom String("6. Log Generator"), Custom String("Echo Duplicates"),

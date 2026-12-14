@@ -1,7 +1,8 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextResponse } from 'next/server'
 import { authenticateWithAccess, requireDepartment } from '@/utilities/apiAuth'
+import { scheduleDayStart } from '@/utilities/productionSchedulePost'
 
-export async function GET(req: NextRequest) {
+export async function GET() {
   try {
     const auth = await authenticateWithAccess()
     if (!auth.success) return auth.response
@@ -9,117 +10,34 @@ export async function GET(req: NextRequest) {
     const deptCheck = requireDepartment(access, 'production')
     if (deptCheck) return deptCheck
 
-    const today = new Date()
-    today.setHours(0, 0, 0, 0)
-    
-    // Fetch matches with explicit population of user relationships
+    // The signup view counts unique IDs and checks the current user's own availability.
+    // Keep relationships at depth zero so repeated volunteers cost no extra people queries.
     const matches = await payload.find({
       collection: 'matches',
       where: {
         and: [
-          {
-            date: {
-              greater_than_equal: today.toISOString(),
-            },
-          },
-          {
-            'productionWorkflow.isArchived': {
-              not_equals: true,
-            },
-          },
-          {
-            status: {
-              not_equals: 'complete',
-            },
-          },
+          { date: { greater_than_equal: scheduleDayStart().toISOString() } },
+          { 'productionWorkflow.isArchived': { not_equals: true } },
+          { status: { equals: 'scheduled' } },
         ],
       },
       sort: 'date',
-      limit: 100,
-      depth: 0, // Start with no depth, manually populate what we need
+      pagination: false,
+      depth: 0,
+      select: {
+        date: true,
+        title: true,
+        isTournamentSlot: true,
+        productionWorkflow: {
+          observerSignups: true, producerSignups: true, casterSignups: true,
+          assignedObservers: true, assignedProducers: true, assignedDirectors: true, assignedCasters: true,
+          includeInSchedule: true, dateChanged: true,
+        },
+      },
     })
-    
-    // Manually populate user data for signups
-    const populatedMatches = await Promise.all(
-      matches.docs.map(async (match: any) => {
-        const pw = match.productionWorkflow || {}
-        
-        // Populate observer signups
-        const observerSignups = pw.observerSignups
-          ? await Promise.all(
-              pw.observerSignups.map(async (userId: number) => {
-                try {
-                  const user = await payload.findByID({
-                    collection: 'people',
-                    id: userId,
-                    depth: 0,
-                  })
-                  return { id: user.id, name: user.name, email: user.email }
-                } catch {
-                  return userId
-                }
-              })
-            )
-          : []
-        
-        // Populate producer signups
-        const producerSignups = pw.producerSignups
-          ? await Promise.all(
-              pw.producerSignups.map(async (userId: number) => {
-                try {
-                  const user = await payload.findByID({
-                    collection: 'people',
-                    id: userId,
-                    depth: 0,
-                  })
-                  return { id: user.id, name: user.name, email: user.email }
-                } catch {
-                  return userId
-                }
-              })
-            )
-          : []
-        
-        // Populate caster signups
-        const casterSignups = pw.casterSignups
-          ? await Promise.all(
-              pw.casterSignups.map(async (caster: any) => {
-                try {
-                  const user = await payload.findByID({
-                    collection: 'people',
-                    id: caster.user,
-                    depth: 0,
-                  })
-                  return {
-                    user: { id: user.id, name: user.name, email: user.email },
-                    style: caster.style,
-                  }
-                } catch {
-                  return caster
-                }
-              })
-            )
-          : []
-        
-        return {
-          ...match,
-          productionWorkflow: {
-            ...pw,
-            observerSignups,
-            producerSignups,
-            casterSignups,
-          },
-        }
-      })
-    )
-    
-    return NextResponse.json({ docs: populatedMatches })
-  } catch (error: any) {
+    return NextResponse.json({ docs: matches.docs })
+  } catch (error) {
     console.error('Error fetching matches with signups:', error)
-    return NextResponse.json(
-      { error: error.message || 'Failed to fetch matches' },
-      { status: 500 }
-    )
+    return NextResponse.json({ error: 'Failed to fetch matches' }, { status: 500 })
   }
 }
-

@@ -1,3 +1,4 @@
+import { canViewEventList } from '@/access/resolve'
 import { DefaultTemplate } from '@payloadcms/next/templates'
 import type { AdminViewServerProps } from 'payload'
 import { redirect } from 'next/navigation'
@@ -8,7 +9,7 @@ import { accessForAdminRoute } from '@/access/serverAccess'
 const CalendarEventsListRoute = async ({ initPageResult, params, searchParams }: AdminViewServerProps) => {
   const user = initPageResult.req.user
   const access = await accessForAdminRoute(initPageResult)
-  if (!user || !access?.canManagePeople) redirect('/admin')
+  if (!user || !access || !canViewEventList(access)) redirect('/admin')
 
   return (
     <DefaultTemplate

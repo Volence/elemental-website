@@ -1,3 +1,4 @@
+import { calendarForViewer } from '@/lib/availability/merge-response'
 import type { Metadata } from 'next'
 import { cookies } from 'next/headers'
 import { notFound } from 'next/navigation'
@@ -117,7 +118,7 @@ export default async function SchedulePageRoute({ params, searchParams }: PagePr
   })
 
   // Absences
-  const today = new Date().toISOString().split('T')[0]
+  const today = local.dateKey
   const absenceResult = await payload.find({
     collection: 'absences',
     where: {
@@ -157,6 +158,7 @@ export default async function SchedulePageRoute({ params, searchParams }: PagePr
     .map((e: any) => ({
       person: { id: e.person.id, name: e.person.name, discordId: e.person.discordId, discordAvatar: e.person.discordAvatar },
       role: e.role,
+      lastScheduleRole: e.lastScheduleRole,
     }))
 
   const subs = (team.subs || [])
@@ -164,6 +166,7 @@ export default async function SchedulePageRoute({ params, searchParams }: PagePr
     .map((e: any) => ({
       person: { id: e.person.id, name: e.person.name, discordId: e.person.discordId, discordAvatar: e.person.discordAvatar },
       role: e.role,
+      lastScheduleRole: e.lastScheduleRole,
     }))
 
   const pageData: SchedulePageData = {
@@ -179,14 +182,15 @@ export default async function SchedulePageRoute({ params, searchParams }: PagePr
       customRoles: team.customRoles,
       discordThreads: team.discordThreads || {},
     },
-    activeCalendar: currentWeekCalendar || null,
-    nextWeekCalendar: nextWeekCalendar || null,
-    recentSchedules: recentResult.docs,
+    activeCalendar: calendarForViewer(currentWeekCalendar || null, isManager, discordUser?.id),
+    nextWeekCalendar: calendarForViewer(nextWeekCalendar || null, isManager, discordUser?.id),
+    recentSchedules: recentResult.docs.map(doc => calendarForViewer(doc, isManager, discordUser?.id)),
     absences: absenceResult.docs as any[],
     authState: {
       isAuthenticated: !!discordUser,
       discordUser: discordUser ? { id: discordUser.id, username: discordUser.username, avatar: discordUser.avatar } : undefined,
       isManager,
+      canReadOpponents: !!viewerAccess && viewerAccess.departments.scouting !== 'none',
       isOnRoster,
       playerId,
     },

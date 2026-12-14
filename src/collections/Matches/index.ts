@@ -1,3 +1,5 @@
+import { matchRegionOptions, matchLeagueOptions } from '@/utilities/matchSearch'
+import { withOrgPrefix, cleanMatchTitle } from '@/utilities/teamName'
 import type { CollectionConfig } from 'payload'
 import { APIError } from 'payload'
 
@@ -76,7 +78,8 @@ export const Matches: CollectionConfig = {
       },
     ],
     beforeChange: [
-      async ({ data, operation, req }) => {
+      async ({ data, originalDoc }) => {
+        if (data?.syncedFromFaceit || originalDoc?.syncedFromFaceit) return data
         // Auto-mark matches as complete if they're 2+ hours past their scheduled time
         if (data && data.date && data.status === 'scheduled') {
           const matchDate = new Date(data.date)
@@ -146,6 +149,9 @@ export const Matches: CollectionConfig = {
           }
         }
         
+        // Partial writes (including the schedule checkbox) must not reset a saved title to Match TBD.
+        if (operation === 'update' && data.title === undefined && originalDoc?.title) return data
+
         // Auto-generate title if:
         // 1. Title is empty/not provided
         // 2. Title contains 'TBD' (indicating placeholder that should be updated)
@@ -163,9 +169,9 @@ export const Matches: CollectionConfig = {
           if (type === 'internal' && internalId) {
             if (typeof internalId === 'number') {
               const team = await req.payload.findByID({ collection: 'teams', id: internalId, depth: 0 })
-              return team?.name ? `ELMT ${team.name}` : 'ELMT'
+              return team?.name ? withOrgPrefix(team.name) : 'ELMT'
             } else if (typeof internalId === 'object' && internalId !== null) {
-              return internalId.name ? `ELMT ${internalId.name}` : 'ELMT'
+              return internalId.name ? withOrgPrefix(internalId.name) : 'ELMT'
             }
           } else if (type === 'external' && externalName) {
             return externalName
@@ -176,9 +182,9 @@ export const Matches: CollectionConfig = {
             const legacyValue = (data as any)[legacyField]
             if (typeof legacyValue === 'number') {
               const team = await req.payload.findByID({ collection: 'teams', id: legacyValue, depth: 0 })
-              return team?.name ? `ELMT ${team.name}` : 'ELMT'
+              return team?.name ? withOrgPrefix(team.name) : 'ELMT'
             } else if (typeof legacyValue === 'object' && legacyValue !== null) {
-              return legacyValue.name ? `ELMT ${legacyValue.name}` : 'ELMT'
+              return legacyValue.name ? withOrgPrefix(legacyValue.name) : 'ELMT'
             } else if (typeof legacyValue === 'string') {
               return legacyValue
             }
@@ -398,28 +404,13 @@ export const Matches: CollectionConfig = {
                   name: 'region',
                   type: 'select',
                   required: true,
-                  options: [
-                    { label: 'North America', value: 'NA' },
-                    { label: 'EMEA', value: 'EMEA' },
-                    { label: 'South America', value: 'SA' },
-                    { label: 'Oceania', value: 'OCE' },
-                    { label: 'Southeast Asia', value: 'SEA' },
-                    { label: 'Asia-Pacific', value: 'APAC' },
-                    { label: 'China', value: 'China' },
-                  ],
+                  options: matchRegionOptions,
                 },
                 {
                   name: 'league',
                   type: 'select',
                   required: true,
-                  options: [
-                    { label: 'Masters', value: 'Masters' },
-                    { label: 'Expert', value: 'Expert' },
-                    { label: 'Advanced', value: 'Advanced' },
-                    { label: 'Intermediate', value: 'Intermediate' },
-                    { label: 'Open', value: 'Open' },
-                    // NOTE: 'Other' option requires migration - add back after migration
-                  ],
+                  options: matchLeagueOptions,
                 },
               ],
             },
@@ -444,7 +435,7 @@ export const Matches: CollectionConfig = {
                     { label: 'Cancelled', value: 'cancelled' },
                   ],
                   admin: {
-                    description: 'Matches are automatically marked Complete 2 hours after their scheduled time',
+                    description: 'FACEIT reports the match status. Other scheduled matches are marked complete when saved over two hours after their start.',
                   },
                 },
               ],
@@ -452,6 +443,10 @@ export const Matches: CollectionConfig = {
             {
               name: 'title',
               type: 'text',
+              hooks: {
+                afterRead: [({ value }) => typeof value === 'string' ? cleanMatchTitle(value) : value],
+                beforeChange: [({ value }) => typeof value === 'string' ? cleanMatchTitle(value) : value],
+              },
               required: false,
               admin: {
                 description: 'Match title (auto-generated from team + opponent if left blank). You can override the auto-generated title by entering a custom one here.',

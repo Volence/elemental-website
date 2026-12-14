@@ -13,7 +13,7 @@ import { updateFaceitChannel } from './faceitUpdates'
  */
 
 export interface RolloverOverrides {
-  /** teamId -> stageId of the planned league to use, or null to skip the team */
+  /** teamId -> key of the planned league to use, or null to skip the team */
   [teamId: string]: string | null
 }
 
@@ -41,7 +41,7 @@ export async function ensureLeagueTemplate(payload: Payload, league: PlannedLeag
   if (league.existingId) return { id: league.existingId, created: false }
   const existing = await payload.find({
     collection: 'faceit-leagues',
-    where: { and: [{ seasonId: { equals: league.seasonId } }, { stageId: { equals: league.stageId } }] },
+    where: { and: [{ seasonId: { equals: league.seasonId } }, { stageId: { equals: league.stageId } }, { championshipId: { equals: league.championshipId } }] },
     limit: 1,
     depth: 0,
     overrideAccess: true,
@@ -127,16 +127,27 @@ export async function applyRolloverPlan(payload: Payload, plan: RolloverPlan, ov
     errors: [],
   }
   try {
+    if (!plan.leagues.length) throw new Error('No championships available for rollover')
+    for (const choice of Object.values(overrides)) {
+      if (choice != null && !plan.leagues.some(l => l.key === choice) && plan.leagues.filter(l => l.stageId === choice).length !== 1) {
+        throw new Error('League choices changed. Refresh the rollover preview.')
+      }
+    }
     // 1. Finalize leftover active leagues from older seasons
     for (const league of plan.finalize) {
       try {
         const full = await payload.findByID({ collection: 'faceit-leagues', id: league.id, depth: 0, overrideAccess: true })
         const r = await finalizeLeague(payload, full as any)
-        report.leaguesFinalized++
+        if (!r.errors.length) report.leaguesFinalized++
         report.finalizeErrors.push(...r.errors)
       } catch (err) {
         report.finalizeErrors.push(`${league.name}: ${(err as Error).message}`)
       }
+    }
+
+    if (report.finalizeErrors.length) {
+      report.errors.push('Rollover stopped before moving teams. Resolve the archive errors and retry.')
+      return report
     }
 
     // 2. Create or reuse league templates
@@ -173,7 +184,7 @@ export async function applyRolloverPlan(payload: Payload, plan: RolloverPlan, ov
     }
 
     // 3. Move teams. Overrides replace the planned stage (null = skip).
-    const leagueByStage = new Map<string, PlannedLeague>(plan.leagues.map((l) => [l.stageId, l]))
+    const leagueByKey = new Map(plan.leagues.map(l => [l.key, l]))
     const planned = new Map(plan.assignments.map((a) => [a.teamId, a]))
     const candidateIds = new Set<number>([
       ...plan.assignments.map((a) => a.teamId),
@@ -200,7 +211,8 @@ export async function applyRolloverPlan(payload: Payload, plan: RolloverPlan, ov
         report.teamsSkipped.push({ teamId, teamName: name, reason })
         continue
       } else if (typeof override === 'string') {
-        league = leagueByStage.get(override)
+        const legacy = plan.leagues.filter(l => l.stageId === override)
+        league = leagueByKey.get(override) ?? (legacy.length === 1 ? legacy[0] : undefined)
         if (!league) {
           report.teamsSkipped.push({ teamId, teamName: name, reason: `Unknown stage ${override}` })
           continue
@@ -224,38 +236,22 @@ export async function applyRolloverPlan(payload: Payload, plan: RolloverPlan, ov
         continue
       }
       try {
-        // The Teams beforeChange hook retires the old active season and creates the
-        // new one, but only when the incoming data carries faceitEnabled and the
-        // team id, so send those along with the league.
-        const current = await payload.findByID({ collection: 'teams', id: move.teamId, depth: 0, overrideAccess: true })
-        await payload.update({
-          collection: 'teams',
-          id: move.teamId,
-          data: {
-            faceitEnabled: true,
-            faceitTeamId: (current as any).faceitTeamId,
-            currentFaceitLeague: leagueId,
-            faceitWithdrawn: false,
-          } as any,
-          overrideAccess: true,
-        })
+        await moveTeamToLeague(payload, move.teamId, leagueId)
         report.teamsAssigned.push({ teamId: move.teamId, teamName: move.teamName, league: move.league.name })
       } catch (err) {
         report.errors.push(`Move ${move.teamName}: ${(err as Error).message}`)
       }
     }
 
-    // 4. Playoff flags on inactive seasons are leftovers from the old season
+    // Closing a regular season does not establish that playoffs are over.
+    // Only retire flags for brackets with a recorded elimination.
     try {
       const stale = await payload.find({
-        collection: 'faceit-seasons',
-        where: { and: [{ isActive: { equals: false } }, { inPlayoffs: { equals: true } }] },
-        limit: 200,
-        depth: 0,
-        overrideAccess: true,
+        collection: 'faceit-seasons', pagination: false, depth: 0, overrideAccess: true,
+        where: { isActive: { equals: false }, inPlayoffs: { equals: true }, 'playoffStandings.eliminated': { equals: true } },
       })
       for (const s of stale.docs) {
-        await payload.update({ collection: 'faceit-seasons', id: s.id, data: { inPlayoffs: false } as any, overrideAccess: true })
+        await payload.update({ collection: 'faceit-seasons', id: s.id, data: { inPlayoffs: false }, overrideAccess: true })
         report.playoffFlagsCleared++
       }
     } catch (err) {
@@ -279,7 +275,7 @@ export async function applyRolloverPlan(payload: Payload, plan: RolloverPlan, ov
 
     // 6. Sync moved teams, then refresh the Discord channel once
     for (const moved of report.teamsAssigned) {
-      const league = plan.leagues.find((l) => l.name === moved.league)
+      const league = moves.find(m => m.teamId === moved.teamId)?.league
       const team = await payload.findByID({ collection: 'teams', id: moved.teamId, depth: 0, overrideAccess: true }).catch(() => null)
       if (!league || !team) continue
       const r = await syncTeamData(

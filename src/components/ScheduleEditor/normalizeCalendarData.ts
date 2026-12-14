@@ -3,6 +3,7 @@
  * into the shared VoteData[] format consumed by the ScheduleEditor.
  */
 
+import { toDateKey } from '@/utilities/weeklyCalendars'
 import type { VoteData } from './types'
 
 /**
@@ -23,19 +24,16 @@ interface CalendarResponse {
  * Assumes 2-hour blocks.
  */
 function formatTimeSlotLabel(time24: string): string {
-  const hour = parseInt(time24.split(':')[0], 10)
-  if (isNaN(hour)) return time24
+  const parsed = /^(\d{1,2}):([0-5]\d)$/.exec(time24)
+  if (!parsed || Number(parsed[1]) > 23) return time24
 
-  const startHour12 = hour > 12 ? hour - 12 : hour === 0 ? 12 : hour
-  const endHour = hour + 2
-  const endHour12 = endHour > 12 ? endHour - 12 : endHour === 0 ? 12 : endHour
-  const period = hour >= 12 ? 'PM' : 'AM'
-  const endPeriod = endHour >= 12 ? 'PM' : 'AM'
-
-  if (period === endPeriod) {
-    return `${startHour12}-${endHour12} ${period}`
-  }
-  return `${startHour12} ${period}-${endHour12} ${endPeriod}`
+  const start = Number(parsed[1])
+  const end = (start + 2) % 24
+  const minutes = parsed[2] === '00' ? '' : `:${parsed[2]}`
+  const display = (hour: number) => `${hour % 12 || 12}${minutes}`
+  const period = (hour: number) => hour >= 12 ? 'PM' : 'AM'
+  const prefix = period(start) === period(end) ? '' : ` ${period(start)}`
+  return `${display(start)}${prefix}-${display(end)} ${period(end)}`
 }
 
 /**
@@ -99,7 +97,7 @@ export function normalizeCalendarToVoteData(
 
   // For each date, find who is available (per-slot and aggregate)
   return dates.map((date) => {
-    const dateKey = date.toISOString().split('T')[0] // "2026-04-14"
+    const dateKey = toDateKey(date) // "2026-04-14"
     const dayName = date.toLocaleDateString('en-US', { weekday: 'long' })
     const monthName = date.toLocaleDateString('en-US', { month: 'long' })
     const dayNum = date.getDate()
@@ -114,7 +112,7 @@ export function normalizeCalendarToVoteData(
     const timeSlotData: NonNullable<VoteData['timeSlots']> = []
 
     for (const { key: slotKey, label: slotLabel } of slotEntries) {
-      const slotVoters: VoteData['voters'] = []
+      const slotVoters: (typeof timeSlotData)[number]['voters'] = []
       
       for (const response of responses) {
         const daySlots = response.selections?.[dateKey]
@@ -123,6 +121,7 @@ export function normalizeCalendarToVoteData(
         const status = daySlots[slotKey]
         if (status === 'available' || status === 'maybe') {
           slotVoters.push({
+            status,
             id: response.discordId,
             username: response.discordUsername,
             displayName: response.discordUsername,
@@ -131,6 +130,7 @@ export function normalizeCalendarToVoteData(
       }
 
       timeSlotData.push({
+        startTime: slotKey,
         time: slotLabel,
         voters: slotVoters,
       })
@@ -157,6 +157,7 @@ export function normalizeCalendarToVoteData(
     }
 
     return {
+      isoDate: dateKey,
       date: dateLabel,
       voterCount: availableVoters.length,
       voters: availableVoters,

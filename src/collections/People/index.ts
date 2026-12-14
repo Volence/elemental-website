@@ -6,6 +6,7 @@ import { anyone } from '../../access/anyone'
 import { TITLES, TITLE_BY_VALUE, REGIONS, ROLE_VALUES, ROLE_LABELS, type TitleValue } from '@/access/titles'
 import { withAccess, hideUnless, resolveAccessForReq, adminOnly, hasDepartment } from '@/access'
 import { auditPeopleChanges } from './hooks/auditAccessChanges'
+import { refreshDiscordStaff, removeDiscordStaff } from './hooks/refreshDiscordDirectory'
 import { syncTwitchStreamer } from './hooks/syncTwitchStreamer'
 import { createAccessAllowsData, enforceDiscordIdOnCreate } from './hooks/enforceDiscordId'
 import { raiseRoleForTitles, enforcePersonAccessChange, personAccessFieldUpdate, authenticatedRead } from './hooks/titlesAndRole'
@@ -553,8 +554,8 @@ export const People: CollectionConfig = {
     },
   ],
   hooks: {
-    afterChange: [auditPeopleChanges, syncTwitchStreamer],
-    afterDelete: [createAuditLogDeleteHook('people')],
+    afterChange: [auditPeopleChanges, syncTwitchStreamer, refreshDiscordStaff],
+    afterDelete: [createAuditLogDeleteHook('people'), removeDiscordStaff],
     afterLogin: [
       async ({ req, user }) => {
         if (user && req.payload) {

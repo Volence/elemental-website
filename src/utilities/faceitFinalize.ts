@@ -6,16 +6,16 @@ import type { Payload } from 'payload'
  * finalize-season route and the season rollover.
  */
 
-const TEAM_LEAGUES_BASE = 'https://www.faceit.com/api/team-leagues/v2'
-const CHAMPIONSHIPS_BASE = 'https://www.faceit.com/api/championships/v1'
-const DATA_API_BASE = 'https://open.faceit.com/data/v4'
-
-export interface FaceitMatch {
-  factions: Array<{ id: string; number: number }>
-  status: 'created' | 'finished'
-  winner?: string
-  origin: { id: string; state: string; schedule: number }
-}
+import { sql } from 'drizzle-orm'
+import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
+import {
+  fetchStageStandings,
+  fetchChampionshipMatches,
+  fetchOpponentName,
+  matchTime,
+  type FaceitMatch,
+} from './faceitApi'
+export type { FaceitMatch } from './faceitApi'
 
 export interface ArchivedMatch {
   matchDate: string
@@ -36,82 +36,51 @@ export interface FinalizeLeagueResult {
   errors: string[]
 }
 
-async function fetchTeamName(teamId: string): Promise<string> {
-  const key = process.env.FACEIT_API_KEY
-  if (!key) return 'Unknown'
-  try {
-    const res = await fetch(`${DATA_API_BASE}/teams/${teamId}`, {
-      headers: { Authorization: `Bearer ${key}` },
-      signal: AbortSignal.timeout(15_000),
-    })
-    if (res.ok) {
-      const data = await res.json()
-      return data.name || data.nickname || 'Unknown'
-    }
-  } catch {
-    // fall through to Unknown
-  }
-  return 'Unknown'
-}
-
-async function fetchStandingsTeamNames(stageId: string): Promise<Map<string, string>> {
-  const names = new Map<string, string>()
-  try {
-    const res = await fetch(`${TEAM_LEAGUES_BASE}/standings?entityType=stage&entityId=${stageId}&offset=0&limit=100`, {
-      signal: AbortSignal.timeout(15_000),
-    })
-    if (!res.ok) return names
-    const data = await res.json()
-    for (const s of data.payload?.standings || []) {
-      if (s.premade_team_id && s.name) names.set(s.premade_team_id, s.name)
-    }
-  } catch (e) {
-    console.error('[Finalize] Error fetching standings:', e)
-  }
-  return names
-}
-
-async function fetchMatches(teamId: string, championshipId: string): Promise<FaceitMatch[]> {
-  try {
-    const res = await fetch(
-      `${CHAMPIONSHIPS_BASE}/matches?participantId=${teamId}&participantType=TEAM&championshipId=${championshipId}&limit=70&offset=0&sort=ASC`,
-      { signal: AbortSignal.timeout(15_000) },
-    )
-    if (!res.ok) return []
-    const data = await res.json()
-    return data.payload?.items || []
-  } catch {
-    return []
-  }
-}
-
-export const defaultFinalizeDeps: FinalizeDeps = { fetchStandingsTeamNames, fetchMatches, fetchTeamName }
-
-function toIso(schedule: number | undefined): string {
-  if (!schedule) return new Date().toISOString()
-  // FACEIT schedules come as seconds or milliseconds
-  const ms = schedule > 1e12 ? schedule : schedule * 1000
-  const d = new Date(ms)
-  if (Number.isNaN(d.getTime()) || d.getFullYear() <= 2000 || d.getFullYear() >= 2100) return new Date().toISOString()
-  return d.toISOString()
+export const defaultFinalizeDeps: FinalizeDeps = {
+  async fetchStandingsTeamNames(stageId) {
+    const table = await fetchStageStandings(stageId)
+    return new Map(table.filter((row) => row.name).map((row) => [row.premade_team_id, row.name]))
+  },
+  fetchMatches: fetchChampionshipMatches,
+  async fetchTeamName(id) {
+    return (await fetchOpponentName(id)) || 'Unknown'
+  },
 }
 
 /** Pure: FACEIT matches to archive rows. Unknown or missing opponents read as BYE. */
-export function buildArchivedMatches(matches: FaceitMatch[], faceitTeamId: string, names: Map<string, string>): ArchivedMatch[] {
+export function buildArchivedMatches(
+  matches: FaceitMatch[],
+  faceitTeamId: string,
+  names: Map<string, string>,
+): ArchivedMatch[] {
   const rows: ArchivedMatch[] = []
   for (const match of matches) {
+    if (match.status === 'dummy' || !match.origin?.id || /^cancel(l)?ed$/i.test(match.status))
+      continue
+    const matchDate =
+      matchTime(match.origin.schedule) ??
+      matchTime(match.origin.startedAt) ??
+      matchTime(match.origin.finishedAt)
+    if (!matchDate) continue
     const opponentId = match.factions.find((f) => f.id !== faceitTeamId)?.id || ''
     let opponent = opponentId ? names.get(opponentId) : undefined
     if (!opponent || opponent === 'Unknown') opponent = 'BYE'
     const finished = match.status === 'finished'
     rows.push({
-      matchDate: toIso(match.origin?.schedule),
+      matchDate,
       opponent,
-      result: finished ? (match.winner === faceitTeamId ? 'win' : 'loss') : 'pending',
+      result:
+        finished && match.winner === faceitTeamId
+          ? 'win'
+          : finished && opponentId && match.winner === opponentId
+            ? 'loss'
+            : 'pending',
       faceitMatchId: match.origin.id,
     })
   }
-  return rows.filter((m, i, self) => i === self.findIndex((x) => x.faceitMatchId === m.faceitMatchId))
+  return rows.filter(
+    (m, i, self) => i === self.findIndex((x) => x.faceitMatchId === m.faceitMatchId),
+  )
 }
 
 export async function finalizeLeague(
@@ -124,54 +93,117 @@ export async function finalizeLeague(
   const seasons = await payload.find({
     collection: 'faceit-seasons',
     where: { faceitLeague: { equals: league.id } },
-    depth: 1,
-    limit: 100,
+    depth: 0,
+    pagination: false,
     overrideAccess: true,
   })
-
-  const standingsNames = league.stageId ? await deps.fetchStandingsTeamNames(league.stageId) : new Map<string, string>()
-
-  for (const season of seasons.docs as any[]) {
+  const plans: Array<{ id: number; rows: ArchivedMatch[] }> = []
+  const names =
+    league.stageId && seasons.docs.length
+      ? await deps.fetchStandingsTeamNames(league.stageId)
+      : new Map<string, string>()
+  for (const season of seasons.docs) {
     try {
+      if (season.archivedAt && !season.isActive) continue
       const championshipId = season.championshipId || league.championshipId
-      const faceitTeamId = season.faceitTeamId
-      if (!faceitTeamId || !championshipId) continue
-
-      const matches = await deps.fetchMatches(faceitTeamId, championshipId)
-      // Resolve opponent names not covered by standings before the pure step
-      const names = new Map(standingsNames)
-      for (const m of matches) {
-        const oppId = m.factions.find((f) => f.id !== faceitTeamId)?.id
-        if (oppId && !names.has(oppId)) names.set(oppId, await deps.fetchTeamName(oppId))
+      const teamId = season.faceitTeamId
+      if (!teamId || !championshipId) throw new Error('Missing team or championship ID')
+      const matches = await deps.fetchMatches(teamId, championshipId)
+      for (const match of matches) {
+        if (match.status === 'dummy') continue
+        if (!match.factions.some((f) => f.id === teamId))
+          throw new Error('Wrong team in match feed')
+        const id = match.factions.find((f) => f.id !== teamId)?.id
+        if (id && !names.has(id) && id.toLowerCase() !== 'bye') {
+          const name = await deps.fetchTeamName(id)
+          names.set(id, name && name !== 'Unknown' ? name : 'Unknown (' + id.slice(0, 8) + ')')
+        }
       }
-      const archived = buildArchivedMatches(matches, faceitTeamId, names)
-
-      // Direct SQL: Payload generates ObjectID-style ids for array rows but the table uses serial integers
-      const drizzle = (payload.db as any)?.drizzle
-      if (!drizzle) throw new Error('Drizzle ORM not available')
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- dual drizzle-orm version conflict (Payload bundles its own copy)
-      const { sql } = (await import('drizzle-orm')) as any
-      await drizzle.execute(sql`
-        UPDATE faceit_seasons
-        SET is_active = false, archived_at = ${new Date().toISOString()}, in_playoffs = false
-        WHERE id = ${season.id}
-      `)
-      await drizzle.execute(sql`DELETE FROM faceit_seasons_archived_matches WHERE _parent_id = ${season.id}`)
-      for (let i = 0; i < archived.length; i++) {
-        const m = archived[i]
-        await drizzle.execute(sql`
-          INSERT INTO faceit_seasons_archived_matches (_order, _parent_id, match_date, opponent, result, faceit_match_id)
-          VALUES (${i + 1}, ${season.id}, ${m.matchDate}, ${m.opponent}, ${m.result}, ${m.faceitMatchId})
-        `)
+      const rows = buildArchivedMatches(matches, teamId, names)
+      if (
+        !rows.length ||
+        rows.length < (season.archivedMatches?.length ?? 0) ||
+        rows.length < (season.standings?.matchesPlayed ?? 0)
+      ) {
+        throw new Error(
+          'Empty or incomplete match history. Check the championship before finalizing.',
+        )
       }
-      result.seasonsArchived++
-      result.matchesArchived += archived.length
-      await new Promise((r) => setTimeout(r, 500))
-    } catch (err: any) {
-      result.errors.push(`Season ${season.id}: ${err.message}`)
+      plans.push({ id: season.id, rows })
+    } catch (err) {
+      result.errors.push('Season ' + season.id + ' — ' + (err as Error).message)
     }
   }
+  if (result.errors.length) return result
 
-  await payload.update({ collection: 'faceit-leagues', id: league.id, data: { isActive: false }, overrideAccess: true })
-  return result
+  // Fetches are complete before locking. Archive all team seasons and close
+  // their league together, including on older installations with serial row IDs.
+  const db = payload.db
+  const transactionID = await db.beginTransaction()
+  if (transactionID == null) throw new Error('Archiving requires a database transaction')
+  try {
+    const tx = db.sessions?.[transactionID]?.db as Pick<NodePgDatabase, 'execute'> | undefined
+    if (!tx) throw new Error('Missing archive transaction')
+    const req = { transactionID }
+    const schema = await tx.execute(sql`SELECT data_type FROM information_schema.columns
+      WHERE table_schema = current_schema() AND table_name = 'faceit_seasons_archived_matches' AND column_name = 'id'`)
+    const serial = schema.rows[0]?.data_type === 'integer'
+    await tx.execute(sql`SELECT id FROM faceit_leagues WHERE id = ${league.id} FOR UPDATE`)
+    await tx.execute(
+      sql`SELECT id FROM faceit_seasons WHERE faceit_league_id = ${league.id} ORDER BY id FOR UPDATE`,
+    )
+    const current = await payload.find({
+      collection: 'faceit-seasons',
+      req,
+      depth: 0,
+      pagination: false,
+      where: { faceitLeague: { equals: league.id } },
+    })
+    if (
+      current.docs.length !== seasons.docs.length ||
+      seasons.docs.some(
+        (s) => !current.docs.some((c) => c.id === s.id && c.updatedAt === s.updatedAt),
+      )
+    ) {
+      throw new Error('Season data changed during archive. Retry finalization.')
+    }
+    for (const { id, rows } of plans) {
+      const archivedAt = new Date().toISOString()
+      if (serial) {
+        await tx.execute(sql`UPDATE faceit_seasons SET is_active = false, archived_at = ${archivedAt},
+          updated_at = ${archivedAt} WHERE id = ${id}`)
+        await tx.execute(sql`DELETE FROM faceit_seasons_archived_matches WHERE _parent_id = ${id}`)
+        for (const [index, m] of rows.entries()) {
+          await tx.execute(sql`INSERT INTO faceit_seasons_archived_matches
+            (_order, _parent_id, match_date, opponent, result, faceit_match_id)
+            VALUES (${index + 1}, ${id}, ${m.matchDate}, ${m.opponent}, ${m.result}, ${m.faceitMatchId})`)
+        }
+      } else {
+        await payload.update({
+          collection: 'faceit-seasons',
+          id,
+          req,
+          depth: 0,
+          data: { isActive: false, archivedAt, archivedMatches: rows },
+        })
+      }
+    }
+    await payload.update({
+      collection: 'faceit-leagues',
+      id: league.id,
+      req,
+      data: { isActive: false },
+      overrideAccess: true,
+    })
+    await db.commitTransaction(transactionID)
+  } catch (err) {
+    await db.rollbackTransaction(transactionID)
+    console.error('[FACEIT] Archive rolled back', err)
+    throw new Error('Failed to save the archive. No changes were committed for this league.')
+  }
+  return {
+    seasonsArchived: plans.length,
+    matchesArchived: plans.reduce((n, p) => n + p.rows.length, 0),
+    errors: [],
+  }
 }

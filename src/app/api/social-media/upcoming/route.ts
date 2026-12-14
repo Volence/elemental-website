@@ -1,3 +1,4 @@
+import { withOrgPrefix } from '@/utilities/teamName'
 import { NextRequest, NextResponse } from 'next/server'
 import { authenticateWithAccess, requireDepartment } from '@/utilities/apiAuth'
 import { ON_BROADCAST_SCHEDULE } from '@/utilities/productionCoverage'
@@ -17,7 +18,7 @@ function matchTitle(m: any): string {
   if (m.title && String(m.title).trim()) return m.title
   const teamName = typeof m.team === 'object' && m.team ? m.team.name : ''
   const opponent = m.team2External || m.opponent || 'TBD'
-  if (teamName) return `ELMT ${teamName} vs ${opponent}`
+  if (teamName) return `${withOrgPrefix(teamName)} vs ${opponent}`
   return `ELMT vs ${opponent}`
 }
 

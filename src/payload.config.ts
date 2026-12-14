@@ -384,78 +384,21 @@ const config = buildConfig({
     tasks: [],
   },
   onInit: async (payload) => {
+    // The deployment candidate shares the live DB. It must not run background
+    // jobs, recover timers, seed data or join Discord before the old server stops.
+    if (process.env.DEPLOY_PROBE_ONLY === 'true' || process.env.NEXT_BUILD_SKIP_DB === '1') return
+
     // Initialize Discord bot on server startup
     if (process.env.DISCORD_BOT_TOKEN) {
       try {
         console.log('[Discord] Initializing bot...')
         const { ensureDiscordClient } = await import('./discord/bot')
         const { registerCommands } = await import('./discord/commands/register')
-        const { setupInteractionHandlers } = await import('./discord/handlers/interactions')
-        // Thread Keep-Alive: Automatically keeps watched threads active using autoArchiveDuration toggling
-        const { startThreadKeepAlive } = await import('./discord/services/threadKeepAlive')
-        const { startTwitchLiveRoster } = await import('./discord/services/twitchLiveRoster')
-
         const client = await ensureDiscordClient()
-
         if (client) {
+          const { startDiscordServices } = await import('./discord/services/runtime')
+          startDiscordServices(client, payload)
           await registerCommands(payload)
-          setupInteractionHandlers()
-
-          // setupLogging attaches event handlers AND runs its ready logic immediately when
-          // the client is already connected (roster fetch + invite cache + heartbeat), so no
-          // separate backstop is needed here.
-          const { setupLogging } = await import('./discord/logging')
-          setupLogging(client, payload)
-
-          startThreadKeepAlive()
-          startTwitchLiveRoster()
-
-          const { startSocialDailyPing } = await import('./discord/services/socialDailyPing')
-          startSocialDailyPing()
-
-          // Weekly availability calendars: created on each team's release day and
-          // announced in the team's availability thread.
-          const { startCalendarRelease, stopCalendarRelease } = await import('./discord/services/calendarRelease')
-          startCalendarRelease()
-
-          // #calendar post: rebuilt hourly so finished matches drop off.
-          const { startCalendarChannelRefresh, stopCalendarChannelRefresh } = await import('./discord/commands/calendar')
-          startCalendarChannelRefresh()
-
-          // Broadcast schedule: fresh messages each week from Monday 10:00 Eastern.
-          const { startWeeklySchedulePost, stopWeeklySchedulePost } = await import('./discord/services/productionSchedulePost')
-          startWeeklySchedulePost()
-
-          // PUG team voice: hands players back and deletes finished matches' channels.
-          const { startPugVoiceSweep, stopPugVoiceSweep } = await import('./discord/services/pugVoice')
-          startPugVoiceSweep()
-
-          const { serviceHealth } = await import('./discord/serviceHealth')
-          serviceHealth.register('calendar-release', 20 * 60 * 1000)
-          serviceHealth.register('twitch-roster', 3 * 60 * 1000)
-          serviceHealth.register('thread-keepalive', 2 * 60 * 60 * 1000)
-          // Daily ping fires at most once a day; a 26h window flags a missed morning.
-          serviceHealth.register('social-daily-ping', 26 * 60 * 60 * 1000)
-          serviceHealth.startStalenessChecker()
-
-          const { stopThreadKeepAlive } = await import('./discord/services/threadKeepAlive')
-          const { stopTwitchLiveRoster } = await import('./discord/services/twitchLiveRoster')
-          const { stopSocialDailyPing } = await import('./discord/services/socialDailyPing')
-          const { stopPollNotificationPolling } = await import('./discord/handlers/poll-handlers')
-          const { shutdownDiscordBot } = await import('./discord/bot')
-          ;(globalThis as any).__shutdownCleanups = [
-            stopTwitchLiveRoster,
-            stopThreadKeepAlive,
-            stopSocialDailyPing,
-            stopCalendarRelease,
-            stopCalendarChannelRefresh,
-            stopWeeklySchedulePost,
-            stopPugVoiceSweep,
-            stopPollNotificationPolling,
-            serviceHealth.stopStalenessChecker,
-            shutdownDiscordBot,
-          ]
-
           console.log('[Discord] ✅ Bot fully initialized')
         } else {
           console.error('[Discord] ❌ Client was null - check env vars')

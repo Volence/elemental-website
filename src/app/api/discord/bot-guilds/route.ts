@@ -15,7 +15,7 @@ export async function GET() {
       return NextResponse.json({ success: false, error: 'Discord client not available' }, { status: 500 })
     }
     const { payload } = auth.data
-    const { docs } = await payload.find({ collection: 'discord-servers', limit: 200, depth: 0 })
+    const { docs } = await payload.find({ collection: 'discord-servers', pagination: false, depth: 0 })
     const registered = new Map<string, any>(docs.map((d: any) => [d.guildId, d]))
 
     const guilds = Array.from(client.guilds.cache.values()).map((g) => {
@@ -28,7 +28,7 @@ export async function GET() {
         registrationId: reg?.id ?? null,
         label: reg?.label ?? null,
         region: reg?.region ?? null,
-        isPrimary: !!reg?.isPrimary,
+        isPrimary: g.id === process.env.DISCORD_GUILD_ID,
         active: reg ? !!reg.active : null,
       }
     })

@@ -41,7 +41,7 @@ export default function RolloverModal({ open, onClose, seasonId, seasonNumber, o
   const [plan, setPlan] = useState<RolloverPlan | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  // teamId -> stageId of the chosen league, or SKIP
+  // teamId -> leagueKey of the chosen league, or SKIP
   const [choices, setChoices] = useState<Record<number, string>>({})
   const [applying, setApplying] = useState(false)
   const [report, setReport] = useState<RolloverReport | null>(null)
@@ -64,7 +64,7 @@ export default function RolloverModal({ open, onClose, seasonId, seasonNumber, o
         const initial: Record<number, string> = {}
         for (const a of p.assignments) {
           const league = p.leagues.find((l) => l.key === a.toKey)
-          if (league) initial[a.teamId] = league.stageId
+          if (league) initial[a.teamId] = league.key
         }
         for (const u of p.unmatched) initial[u.teamId] = SKIP
         for (const c of p.conflicts) initial[c.teamId] = SKIP
@@ -92,7 +92,7 @@ export default function RolloverModal({ open, onClose, seasonId, seasonNumber, o
     setError(null)
     try {
       const overrides: RolloverOverrides = {}
-      for (const [teamId, stageId] of Object.entries(choices)) overrides[teamId] = stageId === SKIP ? null : stageId
+      for (const [teamId, leagueKey] of Object.entries(choices)) overrides[teamId] = leagueKey === SKIP ? null : leagueKey
       const res = await fetch('/api/faceit/rollover', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -110,7 +110,7 @@ export default function RolloverModal({ open, onClose, seasonId, seasonNumber, o
     }
   }
 
-  const applySuggestion = async (teamId: number, faceitTeamId: string, stageId: string) => {
+  const applySuggestion = async (teamId: number, faceitTeamId: string, leagueKey: string) => {
     // Fix the team's FACEIT id right away so the plan and the apply agree
     const res = await fetch(`/api/teams/${teamId}`, {
       method: 'PATCH',
@@ -122,9 +122,10 @@ export default function RolloverModal({ open, onClose, seasonId, seasonNumber, o
       setError('Could not update the team FACEIT id')
       return
     }
-    setChoices((c) => ({ ...c, [teamId]: stageId }))
+    setChoices((c) => ({ ...c, [teamId]: leagueKey }))
   }
 
+  const hasErrors = report && (report.errors.length || report.finalizeErrors.length || report.sync.some(s => !s.ok))
   const footer = report ? (
     <Button buttonStyle="primary" onClick={onClose}>Done</Button>
   ) : (
@@ -189,7 +190,7 @@ export default function RolloverModal({ open, onClose, seasonId, seasonNumber, o
                               key={s.faceitTeamId}
                               type="button"
                               className="faceit-rollover__chip"
-                              onClick={() => applySuggestion(row.teamId, s.faceitTeamId, league.stageId)}
+                              onClick={() => applySuggestion(row.teamId, s.faceitTeamId, league.key)}
                             >
                               Use &quot;{s.faceitName}&quot; ({s.leagueName})
                             </button>
@@ -210,7 +211,7 @@ export default function RolloverModal({ open, onClose, seasonId, seasonNumber, o
                       aria-label={`Season ${plan.season.number} league for ${row.teamName}`}
                     >
                       <option value={SKIP}>Skip</option>
-                      {plan.leagues.map((l) => <option key={l.key} value={l.stageId}>{l.name}</option>)}
+                      {plan.leagues.map((l) => <option key={l.key} value={l.key}>{l.name}</option>)}
                     </select>
                   </td>
                 </tr>
@@ -232,8 +233,8 @@ export default function RolloverModal({ open, onClose, seasonId, seasonNumber, o
 
       {report && (
         <div className="faceit-rollover__report">
-          <p className="faceit-rollover__ok">
-            <CheckCircle size={14} /> Season {report.season}: {report.leaguesCreated} leagues created, {report.leaguesReused} reused, {report.leaguesFinalized} finalized.
+          <p className={hasErrors ? undefined : "faceit-rollover__ok"}>
+            {hasErrors ? <AlertTriangle size={14} /> : <CheckCircle size={14} />} Season {report.season} — {report.leaguesCreated} leagues created, {report.leaguesReused} reused, {report.leaguesFinalized} finalized.
           </p>
           <p>
             {report.teamsAssigned.length} teams moved, {report.stalePointersCleared} stale pointers cleared, {report.playoffFlagsCleared} playoff flags cleared.

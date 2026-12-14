@@ -1653,3 +1653,31 @@ $role-colors: (
     }
   }
 }
+
+.schedule-editor {
+  &__day-picker {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding: 0;
+    margin: 1rem 0;
+    border: 0;
+    min-width: 0;
+
+    legend { padding: 0 0 0.5rem; font-weight: 600; }
+    button {
+      flex: 1 0 10rem;
+      padding: 0.65rem;
+      min-height: 40px;
+      background: var(--theme-elevation-50);
+      border: 1px solid var(--theme-elevation-200);
+      color: var(--theme-text);
+      border-radius: 6px;
+      cursor: pointer;
+      &[aria-pressed='true'] { background: #083442; border-color: #00bcd4; color: #a7f3ff; }
+    }
+  }
+  &__header-hint { flex-basis: 14rem; }
+  &__footer { flex-wrap: wrap; gap: 0.75rem; }
+  &__setup-options { grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); }
+}

@@ -26,6 +26,7 @@ export default function ProductionDashboardView() {
 
   // Production lead (department lead or staff, who read as 'lead' for every department)
   const isProductionManager = access?.departments.production === 'lead'
+  const canCreate = access?.canManagePeople ?? false
   const isAdmin = access?.isAdmin ?? false
 
   // Default tab: 'signups' for regular staff, 'weekly' for managers. The active tab lives in ?tab=
@@ -35,7 +36,7 @@ export default function ProductionDashboardView() {
 
   const tabs: AdminTab[] = [
     { id: 'weekly', label: 'Weekly View', icon: <Calendar size={14} />, hidden: !isProductionManager },
-    { id: 'bulk', label: 'Bulk Create', icon: <PlusSquare size={14} />, hidden: !isProductionManager },
+    { id: 'bulk', label: 'Bulk Create', icon: <PlusSquare size={14} />, hidden: !canCreate },
     { id: 'signups', label: 'Staff Signups', icon: <Users size={14} /> },
     { id: 'workboard', label: 'Workboard', icon: <KanbanSquare size={14} /> },
     { id: 'assignment', label: 'Assignment', icon: <ClipboardList size={14} />, hidden: !isProductionManager },
@@ -56,16 +57,16 @@ export default function ProductionDashboardView() {
 
       <div className="production-dashboard__content" {...tabPanelProps(TABS_ID, activeTab)}>
         <Suspense fallback={<LoadingState rows={0} label="Loading tab" />}>
-        {activeTab === 'weekly' && isProductionManager && <WeeklyView />}
-        {activeTab === 'bulk' && isProductionManager && <BulkTournamentCreator onSuccess={() => setActiveTab('signups')} />}
+        {activeTab === 'weekly' && isProductionManager && <WeeklyView canCreate={canCreate} />}
+        {activeTab === 'bulk' && canCreate && <BulkTournamentCreator onSuccess={() => setActiveTab('signups')} />}
         {activeTab === 'signups' && <StaffSignupsView />}
         {activeTab === 'workboard' && <KanbanBoard department="production" />}
         {activeTab === 'assignment' && isProductionManager && <AssignmentView />}
         {activeTab === 'schedule' && isProductionManager && <ScheduleBuilderView />}
         {activeTab === 'summary' && isProductionManager && <SummaryView />}
         {activeTab === 'streams' && isProductionManager && <StreamTrackerView />}
-        {activeTab === 'matches' && isProductionManager && <MatchesListTab />}
-        {activeTab === 'templates' && isProductionManager && <TemplatesListTab />}
+        {activeTab === 'matches' && isProductionManager && <MatchesListTab canCreate={canCreate} />}
+        {activeTab === 'templates' && isProductionManager && <TemplatesListTab canCreate={canCreate} />}
         {activeTab === 'settings' && isAdmin && <SettingsView />}
         </Suspense>
       </div>

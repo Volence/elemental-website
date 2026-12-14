@@ -9,6 +9,7 @@ import { Badge, EmptyState, ErrorState, LoadingState, SectionCard, StatCard, for
 import type { BadgeTone } from '@/admin-kit'
 import { buildNavAreas, type NavArea } from '@/components/AdminNav/buildNav'
 import { useAccess } from '@/access/useAccess'
+import { formatDueDateTime } from '@/utilities/taskDueDate'
 import { taskHref } from '@/components/UnifiedCalendar/range'
 import { DEPARTMENT_LABEL, greeting, isOverdue, mergeUpcoming, type DashboardSummary, type Department, type TaskLite } from './summary'
 
@@ -29,8 +30,8 @@ function TaskRow({ task, showDepartment }: { task: TaskLite; showDepartment?: bo
             <Badge size="sm" tone={PRIORITY_TONE[task.priority] ?? 'neutral'} uppercase>{task.priority}</Badge>
           )}
           {task.dueDate && (
-            <span className={`dash__due${overdue ? ' dash__due--overdue' : ''}`} title={formatDateTime(task.dueDate)}>
-              {overdue ? 'Overdue, ' : 'Due '}{formatRelative(task.dueDate)}
+            <span className={`dash__due${overdue ? ' dash__due--overdue' : ''}`} title={formatDueDateTime(task.dueDate)}>
+              {overdue ? 'Overdue, ' : 'Due '}{formatDueDateTime(task.dueDate)}
             </span>
           )}
         </span>
@@ -63,8 +64,8 @@ function AreasGrid({ areas }: { areas: NavArea[] }) {
  * The admin landing page: what needs you, what is coming up, where to go.
  * One request (/api/dashboard-summary) instead of eight widgets each fetching.
  */
-const BeforeDashboard: React.FC = () => {
-  const { user, permissions } = useAuth<Person>()
+const BeforeDashboard = ({ visibleEntities }: { visibleEntities: { collections: string[]; globals: string[] } }) => {
+  const { user } = useAuth<Person>()
   const { access } = useAccess()
   const [summary, setSummary] = useState<DashboardSummary | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -77,7 +78,7 @@ const BeforeDashboard: React.FC = () => {
   const load = useCallback(async () => {
     setError(null)
     try {
-      const res = await fetch('/api/dashboard-summary', { credentials: 'include' })
+      const res = await fetch(`/api/dashboard-summary?offset=${new Date().getTimezoneOffset()}`, { credentials: 'include' })
       if (!res.ok) throw new Error(`Could not load your dashboard (HTTP ${res.status})`)
       setSummary(await res.json())
     } catch (e) {
@@ -104,19 +105,8 @@ const BeforeDashboard: React.FC = () => {
     }
   }
 
-  // Same information architecture as the sidebar, read from the viewer's permissions.
-  const areas = useMemo(() => {
-    if (!access) return []
-    const readable = (map: Record<string, { read?: unknown } | undefined> | undefined) =>
-      Object.entries(map ?? {})
-        .filter(([, p]) => Boolean(p?.read))
-        .map(([slug]) => slug)
-    return buildNavAreas({
-      access,
-      collections: readable(permissions?.collections as any),
-      globals: readable(permissions?.globals as any),
-    }).filter((a) => a.id !== 'me')
-  }, [access, permissions])
+  const areas = useMemo(() => buildNavAreas({ access, ...visibleEntities })
+    .filter((a) => a.id !== 'me'), [access, visibleEntities])
 
   if (!user || !access) return null
 
@@ -264,7 +254,7 @@ const BeforeDashboard: React.FC = () => {
             )}
           </div>
 
-          <SectionCard title="Your areas" description="The same map as the sidebar" className="dash__areas-card">
+          <SectionCard title="Your areas" className="dash__areas-card">
             {areas.length === 0 ? <EmptyState compact title="No areas yet" icon={<Inbox size={18} />} /> : <AreasGrid areas={areas} />}
           </SectionCard>
         </>

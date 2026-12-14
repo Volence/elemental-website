@@ -1,5 +1,6 @@
 'use client'
 
+import { useConfirm } from '@/components/ConfirmDialog'
 import React, { useState, useEffect } from 'react'
 
 interface BotGuild {
@@ -15,6 +16,7 @@ interface BotGuild {
 }
 
 const ServersTab = ({ onChange }: { onChange?: () => void }) => {
+  const confirm = useConfirm()
   const [guilds, setGuilds] = useState<BotGuild[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -68,6 +70,7 @@ const ServersTab = ({ onChange }: { onChange?: () => void }) => {
   }
 
   const copyOnboarding = async (g: BotGuild) => {
+    if (!await confirm({ title: 'Replace onboarding?', message: `Copy the primary server’s questions and default channels to ${g.name}? This replaces the current onboarding setup there.`, confirmLabel: 'Replace onboarding', variant: 'danger' })) return
     setSubmitting(g.guildId)
     try {
       const res = await fetch('/api/discord/server/copy-onboarding', {
@@ -90,7 +93,7 @@ const ServersTab = ({ onChange }: { onChange?: () => void }) => {
       const res = await fetch('/api/discord/servers/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ guildId: g.guildId, label: g.label || g.name, region: g.region || '' }),
+        body: JSON.stringify({ guildId: g.guildId, commandsOnly: true }),
       })
       const data = await res.json()
       if (!data.success) throw new Error(data.error)
@@ -126,17 +129,19 @@ const ServersTab = ({ onChange }: { onChange?: () => void }) => {
               </div>
               {g.registered ? (
                 <div className="servers-tab__registered">
-                  <span className="servers-tab__status">Registered{g.region ? ` - ${g.region}` : ''}</span>
+                  <span className="servers-tab__status">{g.active ? 'Registered' : 'Inactive'}{g.region ? ` - ${g.region}` : ''}</span>
                   {cmdStatus[g.guildId] && (
                     <span className={cmdStatus[g.guildId].ok ? 'servers-tab__cmd-ok' : 'servers-tab__cmd-fail'}>
-                      {cmdStatus[g.guildId].ok ? 'commands: ok' : `commands: failed - ${cmdStatus[g.guildId].error || 're-invite with applications.commands'}`}
+                      {cmdStatus[g.guildId].ok ? (g.isPrimary ? 'All hub commands registered' : 'Region commands registered') : `Registration failed — ${cmdStatus[g.guildId].error || 're-invite with applications.commands'}`}
                     </span>
                   )}
-                  {!g.isPrimary && (
+                  {(g.isPrimary || g.active) && (
+                    <button onClick={() => reRegister(g)} disabled={submitting === g.guildId}>
+                      {submitting === g.guildId ? 'Registering...' : 'Re-register commands'}
+                    </button>
+                  )}
+                  {!g.isPrimary && g.active && (
                     <>
-                      <button onClick={() => reRegister(g)} disabled={submitting === g.guildId}>
-                        {submitting === g.guildId ? 'Registering...' : 'Re-register commands'}
-                      </button>
                       <button onClick={() => copyOnboarding(g)} disabled={submitting === g.guildId}>
                         {submitting === g.guildId ? 'Working...' : 'Copy onboarding'}
                       </button>

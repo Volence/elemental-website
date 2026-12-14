@@ -1,26 +1,16 @@
 # To use this Dockerfile, you have to set `output: 'standalone'` in your next.config.js file.
 # From https://github.com/vercel/next.js/blob/canary/examples/with-docker/Dockerfile
 
-FROM node:22.17.0-alpine AS base
+FROM node:22.23.5-alpine AS base
 
 # Install dependencies only when needed
 FROM base AS deps
-# Check https://github.com/nodejs/docker-node/tree/b4117f9333da4138b03a546ec926ef50a31506c3#nodealpine to understand why libc6-compat might be needed.
-RUN apk add --no-cache libc6-compat
 WORKDIR /app
 
-# Install dependencies based on the preferred package manager
-# Use pnpm with space optimizations (hoisted mode reduces .pnpm directory size)
-# Copy package.json only (use npm to avoid pnpm lockfile issues)
-COPY package.json ./
-RUN \
-  echo "Using npm (to avoid pnpm lockfile issues)..." && \
-  rm -rf pnpm-lock.yaml yarn.lock package-lock.json .pnpmfile.cjs node_modules 2>/dev/null || true && \
-  npm install --legacy-peer-deps || exit 1 && \
-  echo "Installing sharp for Alpine Linux ARM64..." && \
-  npm install --os=linux --libc=musl --cpu=arm64 sharp --legacy-peer-deps || exit 1 && \
-  test -d /app/node_modules || (echo "ERROR: node_modules was not created" && exit 1)
-
+# Resolve native packages (including Sharp) for the builder's target platform.
+COPY package.json package-lock.json ./
+RUN npm ci --legacy-peer-deps --no-audit --no-fund \
+  && node -e "require('sharp')"
 
 # Rebuild the source code only when needed
 FROM base AS builder
@@ -29,29 +19,15 @@ COPY --from=deps /app/node_modules ./node_modules
 # Copy source code (node_modules excluded via .dockerignore)
 COPY . .
 
-# Next.js collects completely anonymous telemetry data about general usage.
-# Learn more here: https://nextjs.org/telemetry
-# Uncomment the following line in case you want to disable telemetry during the build.
-# ENV NEXT_TELEMETRY_DISABLED 1
-
-# Allow DATABASE_URI and PAYLOAD_SECRET to be passed as build args
-ARG DATABASE_URI=""
-ARG PAYLOAD_SECRET="secret"
-ENV DATABASE_URI=${DATABASE_URI}
-ENV PAYLOAD_SECRET=${PAYLOAD_SECRET}
-# NEXT_BUILD_SKIP_DB is set to 1 if DATABASE_URI is empty, 0 if provided
-ENV NEXT_BUILD_SKIP_DB=${DATABASE_URI:+0}${DATABASE_URI:-1}
+# No database credentials or runtime secrets are needed to build the image.
+ENV NEXT_TELEMETRY_DISABLED=1
+ENV NEXT_BUILD_SKIP_DB=1
+ENV PAYLOAD_SECRET=build-only
 
 # Google Analytics 4 - Public Measurement ID (embedded at build time)
 # This is not a secret - it's visible in page source on any GA-enabled site
 ENV NEXT_PUBLIC_GA_MEASUREMENT_ID=G-LS4RTBQY5T
 
-# Build the application
-# IMPORTANT: Database must be available during build for standalone output to be created
-# Pages are configured as dynamic and will be generated at runtime when the app starts
-# Use npm for build (consistent with install step, avoids pnpm cache issues)
-# NODE_OPTIONS limits V8 optimizations that can cause issues under QEMU ARM64 emulation
-ENV NODE_OPTIONS="--max-old-space-size=4096"
 RUN npm run build
 
 # Strip stale 308 redirects from routes-manifest.json
@@ -76,13 +52,8 @@ RUN node -e " \
 "
 
 # Verify standalone output was created (required for production deployment)
-RUN if [ ! -d .next/standalone ]; then \
-  echo "ERROR: .next/standalone directory not found. Build may have failed or database was not available."; \
-  echo "Make sure to build with DATABASE_URI pointing to an accessible postgres instance."; \
-  exit 1; \
-fi
+RUN test -f .next/standalone/server.js
 
-# Production image, copy all the files and run next
 FROM base AS runner
 WORKDIR /app
 
@@ -122,4 +93,4 @@ ENV PORT=3000
 
 # server.js is created by next build from the standalone output
 # https://nextjs.org/docs/pages/api-reference/next-config-js/output
-CMD ["sh", "-c", "HOSTNAME=0.0.0.0 node --max-old-space-size=512 server.js"]
+CMD ["sh", "-c", "HOSTNAME=0.0.0.0 exec node --max-old-space-size=512 server.js"]

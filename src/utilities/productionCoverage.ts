@@ -22,7 +22,9 @@ export interface ProductionRoles {
 }
 
 function placeholderCount(pw: ProductionRoles, role: string): number {
-  return (pw.placeholderStaff ?? []).filter((p) => p?.role === role && p?.name?.trim()).length
+  return new Set((pw.placeholderStaff ?? [])
+    .filter(p => p?.role === role && p.name?.trim())
+    .map(p => p.name!.trim().toLowerCase())).size
 }
 
 export type CoverageStatus = 'none' | 'partial' | 'full'
@@ -50,7 +52,7 @@ export function computeCoverageStatus(pw: ProductionRoles): CoverageStatus {
   const observers = roleIds(pw.assignedObservers).length + placeholderCount(pw, 'observer')
   const producers = roleIds(pw.assignedProducers).length + placeholderCount(pw, 'producer')
   const directors = roleIds(pw.assignedDirectors).length + placeholderCount(pw, 'director')
-  const casters = casterIds(pw).length + placeholderCount(pw, 'caster')
+  const casters = new Set(casterIds(pw)).size + placeholderCount(pw, 'caster')
 
   if (
     observers >= COVERAGE_MINIMUMS.observers &&
@@ -81,6 +83,8 @@ export function producerDirectorOverlap(pw: ProductionRoles): number[] {
  * Payload `and` clause.
  */
 export const ON_BROADCAST_SCHEDULE: Where[] = [
+  { status: { not_in: ['complete', 'cancelled'] } },
+  { 'productionWorkflow.isArchived': { not_equals: true } },
   { 'productionWorkflow.includeInSchedule': { equals: true } },
   { 'productionWorkflow.coverageStatus': { in: ['partial', 'full'] } },
 ]

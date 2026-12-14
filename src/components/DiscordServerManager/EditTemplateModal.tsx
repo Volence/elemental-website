@@ -9,7 +9,7 @@ const COMMON_CATEGORY_PERMS = [
   'UseVAD', 'ManageMessages', 'EmbedLinks', 'AttachFiles', 'AddReactions',
   'UseExternalEmojis', 'UseExternalStickers', 'MentionEveryone', 'ManageThreads',
   'CreatePublicThreads', 'CreatePrivateThreads', 'SendMessagesInThreads',
-  'UseApplicationCommands', 'SendPolls', 'CreatePosts'
+  'UseApplicationCommands', 'SendPolls'
 ]
 
 interface TemplateChannel {
@@ -33,6 +33,7 @@ interface EditedTemplate {
 }
 
 interface EditTemplateModalProps {
+  serverId?: string
   isOpen: boolean
   template: any | null
   onClose: () => void
@@ -41,6 +42,7 @@ interface EditTemplateModalProps {
 
 export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
   isOpen,
+  serverId,
   template,
   onClose,
   onSave
@@ -59,7 +61,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
       // Always reload roles when modal opens to ensure fresh data
       loadServerRoles()
     }
-  }, [isOpen])
+  }, [isOpen, serverId])
 
   const loadServerRoles = async () => {
     try {
@@ -69,7 +71,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
       const controller = new AbortController()
       const timeoutId = setTimeout(() => controller.abort(), 5000) // 5 second timeout
       
-      const response = await fetch('/api/discord/server/roles', {
+      const response = await fetch('/api/discord/server/roles?serverId=' + encodeURIComponent(serverId || ''), {
         signal: controller.signal
       })
       clearTimeout(timeoutId)
@@ -233,12 +235,12 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
     return getFilteredRoles().filter(role => !selectedRoleIds.includes(role.id))
   }
 
-  const handleRolePermissionChange = (roleIndex: number, perm: string, value: boolean) => {
+  const handleRolePermissionChange = (roleIndex: number, perm: string, value: string) => {
     if (!editedTemplate) return
     const newRoles = [...editedTemplate.roles]
     const newPerms = { ...newRoles[roleIndex].permissions }
-    if (value) {
-      newPerms[perm] = true
+    if (value !== 'inherit') {
+      newPerms[perm] = value === 'allow'
     } else {
       delete newPerms[perm]
     }
@@ -387,7 +389,7 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
                             </div>
                           ) : roleSearchTerm ? (
                             <div className="role-search-no-results">
-                              No roles found matching "{roleSearchTerm}"
+                              No roles found matching “{roleSearchTerm}”
                             </div>
                           ) : (
                             <div className="role-search-no-results">
@@ -409,12 +411,16 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
                 <div className="permissions-grid">
                   {COMMON_CATEGORY_PERMS.map(perm => (
                     <label key={perm} className="permission-checkbox">
-                      <input
-                        type="checkbox"
-                        checked={role.permissions[perm] === true}
-                        onChange={(e) => handleRolePermissionChange(roleIndex, perm, e.target.checked)}
-                      />
-                      <span>{perm}</span>
+                      <span>{perm.replace(/([a-z])([A-Z])/g, '$1 $2')}</span>
+                      <select
+                        aria-label={`${role.name} ${perm}`}
+                        value={role.permissions[perm] == null ? 'inherit' : role.permissions[perm] ? 'allow' : 'deny'}
+                        onChange={e => handleRolePermissionChange(roleIndex, perm, e.target.value)}
+                      >
+                        <option value="inherit">Inherit</option>
+                        <option value="allow">Allow</option>
+                        <option value="deny">Deny</option>
+                      </select>
                     </label>
                   ))}
                 </div>

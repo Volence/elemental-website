@@ -1,8 +1,10 @@
 'use client'
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react'
+import React, { useState, useEffect, useMemo } from 'react'
 import { useAuth, useConfig, toast } from '@payloadcms/ui'
 import { Plus, Send, CalendarClock, Users } from 'lucide-react'
+import { getViewRange } from '../UnifiedCalendar/range'
+import { fetchAllDocs } from '@/admin-kit/fetchAll'
 import type { Task } from '@/payload-types'
 import { TaskModal } from '../WorkboardKanban/TaskModal'
 import { DigestModal } from './DigestModal'
@@ -10,9 +12,10 @@ import { UpcomingStrip, type PromoPrefill } from './UpcomingStrip'
 import { getPostTypeColor, SOCIAL_POST_TYPES } from '@/utilities/socialPostTypes'
 import {
   addDays,
+  composeDueDate,
+  dueTimeInputValue,
   dueDateKey,
   localDateKey,
-  monthBoundsFor,
   weekBoundsFor,
 } from '@/utilities/taskDueDate'
 
@@ -94,62 +97,45 @@ export function CalendarView() {
   }
 
   const bounds = useMemo(
-    () => (viewMode === 'week' ? weekBoundsFor(currentDate) : monthBoundsFor(currentDate)),
+    () => getViewRange(currentDate, viewMode),
     [currentDate, viewMode],
   )
 
-  const fetchTasks = useCallback(async () => {
-    setLoading(true)
-    try {
-      // Fetch a day either side: date-only due dates live at UTC midnight and
-      // are bucketed client-side by calendar day (see dueDateKey).
-      const from = addDays(bounds.start, -1).toISOString()
-      const to = addDays(bounds.end, 1).toISOString()
-      const params = new URLSearchParams({
-        'where[department][equals]': DEPARTMENT,
-        'where[archived][not_equals]': 'true',
-        'where[dueDate][greater_than_equal]': from,
-        'where[dueDate][less_than_equal]': to,
-        limit: '300',
-        depth: '1',
-        sort: 'dueDate',
-      })
-      const res = await fetch(`${serverURL}/api/tasks?${params}`, { credentials: 'include' })
-      const data = await res.json()
-      setTasks(data.docs || [])
-    } catch (err) {
-      console.error('Error fetching calendar tasks:', err)
-      toast.error('Failed to load calendar')
-      setTasks([])
-    } finally {
-      setLoading(false)
-    }
-  }, [bounds, serverURL])
-
-  const fetchUnscheduled = useCallback(async () => {
-    try {
-      const params = new URLSearchParams({
-        'where[department][equals]': DEPARTMENT,
-        'where[archived][not_equals]': 'true',
-        'where[status][not_equals]': 'complete',
-        'where[dueDate][exists]': 'false',
-        limit: '50',
-        depth: '1',
-        sort: '-createdAt',
-      })
-      const res = await fetch(`${serverURL}/api/tasks?${params}`, { credentials: 'include' })
-      const data = await res.json()
-      setUnscheduled(data.docs || [])
-    } catch {
-      setUnscheduled([])
-    }
-  }, [serverURL])
-
+  const [version, setVersion] = useState(0)
+  const [failed, setFailed] = useState(false)
+  const refresh = () => setVersion(v => v + 1)
   useEffect(() => {
     if (!hydrated) return
-    fetchTasks()
-    fetchUnscheduled()
-  }, [hydrated, fetchTasks, fetchUnscheduled])
+    const controller = new AbortController()
+    const { signal } = controller
+    const read = (params: Record<string, string>) => {
+      const query = new URLSearchParams({
+        'where[department][equals]': DEPARTMENT,
+        'where[archived][not_equals]': 'true',
+        depth: '1', ...params,
+      })
+      return fetchAllDocs<Task>(`${serverURL}/api/tasks?${query}`, { pageSize: 100, init: { signal } })
+    }
+    setLoading(true)
+    setFailed(false)
+    Promise.all([
+      read({
+        'where[dueDate][greater_than_equal]': addDays(bounds.start, -1).toISOString(),
+        'where[dueDate][less_than_equal]': addDays(bounds.end, 1).toISOString(),
+        sort: 'dueDate,id',
+      }),
+      read({ 'where[status][not_equals]': 'complete', 'where[dueDate][exists]': 'false', sort: '-id' }),
+    ]).then(([scheduled, pending]) => {
+      if (signal.aborted) return
+      setTasks(scheduled)
+      setUnscheduled(pending)
+    }).catch(() => {
+      if (!signal.aborted) setFailed(true)
+    }).finally(() => {
+      if (!signal.aborted) setLoading(false)
+    })
+    return () => controller.abort()
+  }, [hydrated, bounds, serverURL, version])
 
   const assigneeIds = (t: Task): number[] =>
     ((t.assignedTo || []) as any[]).map((a) => (typeof a === 'object' && a ? a.id : a)).filter((v) => v != null)
@@ -180,6 +166,7 @@ export function CalendarView() {
 
   const matchesFilter = (t: Task): boolean => {
     if (assigneeFilter === 'all') return true
+    if (assigneeFilter === 'unassigned') return assigneeIds(t).length === 0
     if (assigneeFilter === 'me') return !!user && assigneeIds(t).includes(user.id as number)
     return assigneeIds(t).includes(Number(assigneeFilter))
   }
@@ -190,9 +177,7 @@ export function CalendarView() {
   const tasksByDay = useMemo(() => {
     const map = new Map<string, Task[]>()
     for (const t of tasks) {
-      if (assigneeFilter === 'me' && !(user && assigneeIds(t).includes(user.id as number))) continue
-      if (assigneeFilter === 'unassigned' && assigneeIds(t).length > 0) continue
-      if (assigneeFilter !== 'all' && assigneeFilter !== 'me' && assigneeFilter !== 'unassigned' && !assigneeIds(t).includes(Number(assigneeFilter))) continue
+      if (!matchesFilter(t)) continue
       const key = dueDateKey(t.dueDate)
       if (!key) continue
       if (!map.has(key)) map.set(key, [])
@@ -202,6 +187,7 @@ export function CalendarView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tasks, assigneeFilter, user?.id])
 
+  const visibleUnscheduled = unscheduled.filter(matchesFilter)
   const getTasksForDay = (date: Date) => tasksByDay.get(localDateKey(date)) || []
 
   // --- navigation ---
@@ -265,8 +251,8 @@ export function CalendarView() {
     const task = tasks.find((t) => t.id === id) || unscheduled.find((t) => t.id === id)
     if (!task || dueDateKey(task.dueDate) === key) return
 
-    // Optimistic move (date-only due dates are stored at UTC midnight)
-    const newDueDate = `${key}T00:00:00.000Z`
+    // Keep the planned local posting time when moving across days or DST.
+    const newDueDate = composeDueDate(key, dueTimeInputValue(task.dueDate))!
     setTasks((prev) => (prev.some((t) => t.id === id) ? prev.map((t) => (t.id === id ? { ...t, dueDate: newDueDate } : t)) : [...prev, { ...task, dueDate: newDueDate }]))
     setUnscheduled((prev) => prev.filter((t) => t.id !== id))
     try {
@@ -274,24 +260,20 @@ export function CalendarView() {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ dueDate: key }),
+        body: JSON.stringify({ dueDate: newDueDate }),
       })
       if (!res.ok) throw new Error('Failed to move task')
       toast.success(`Moved to ${parseKeyLabel(key)}`)
     } catch {
       toast.error('Failed to move task')
-      fetchTasks()
-      fetchUnscheduled()
+      refresh()
     }
   }
   const parseKeyLabel = (key: string) => {
     const [y, m, d] = key.split('-').map(Number)
     return new Date(y, m - 1, d, 12).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
   }
-  const afterSave = () => {
-    fetchTasks()
-    fetchUnscheduled()
-  }
+
 
   const todayKey = localDateKey(new Date())
 
@@ -311,6 +293,7 @@ export function CalendarView() {
         title={`${task.title}${task.postType ? ` (${task.postType})` : ''}`}
       >
         <div className="calendar-post-card__title">{task.title}</div>
+        {dueTimeInputValue(task.dueDate) && <time dateTime={task.dueDate!}>{new Date(task.dueDate!).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</time>}
         {!compact && (
           <>
             <div className="calendar-post-card__type" style={{ color }}>
@@ -343,7 +326,7 @@ export function CalendarView() {
   }
 
   const renderWeekView = () => {
-    const days = Array.from({ length: 7 }, (_, i) => addDays(bounds.start, i))
+    const { days } = bounds
     return (
       <div className="calendar-view__week">
         {days.map((date) => {
@@ -370,6 +353,7 @@ export function CalendarView() {
                 <button
                   type="button"
                   className="calendar-day__add"
+                  aria-label={`Schedule a post on ${parseKeyLabel(key)}`}
                   onClick={() => openNewTask(date)}
                   title="Schedule a post on this day"
                 >
@@ -391,9 +375,11 @@ export function CalendarView() {
   }
 
   const renderMonthView = () => {
-    const firstDayOfMonth = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1)
-    const gridStart = addDays(firstDayOfMonth, -firstDayOfMonth.getDay())
-    const days = Array.from({ length: 42 }, (_, i) => addDays(gridStart, i))
+    const { days } = bounds
+    const openWeek = (date: Date) => {
+      setCurrentDate(date)
+      setViewMode('week')
+    }
 
     return (
       <div className="calendar-view__month">
@@ -417,6 +403,15 @@ export function CalendarView() {
                 onDragLeave={() => setDragOverKey((k) => (k === key ? null : k))}
                 onDrop={(e) => handleDrop(e, key)}
               >
+                <button
+                  type="button"
+                  className="calendar-month-day__compact"
+                  aria-label={`${date.toLocaleDateString('en-US', { month: 'long', day: 'numeric' })}, ${dayTasks.length ? 'view week with ' + dayTasks.length + ' posts on this day' : 'schedule a post'}`}
+                  onClick={() => dayTasks.length ? openWeek(date) : openNewTask(date)}
+                >
+                  {date.getDate()}
+                  {dayTasks.length > 0 && <span>{dayTasks.length}</span>}
+                </button>
                 <div className="calendar-month-day__header">
                   <span className="calendar-month-day__date">{date.getDate()}</span>
                   <button
@@ -444,7 +439,7 @@ export function CalendarView() {
                     </button>
                   ))}
                   {dayTasks.length > 3 && (
-                    <div className="calendar-month-day__more">+{dayTasks.length - 3} more</div>
+                    <button type="button" className="calendar-month-day__more" onClick={() => openWeek(date)}>+{dayTasks.length - 3} more</button>
                   )}
                 </div>
               </div>
@@ -466,7 +461,7 @@ export function CalendarView() {
         <div>
           <h2>Content Calendar</h2>
           <p className="calendar-view__subtitle">
-            Social media workboard tasks by due date. Click a card to edit it, drag it to another day to reschedule, or use + to schedule a new post.
+            {viewMode === 'month' ? 'Choose a post to edit it or a post count to view the week.' : 'Open a post to edit it or drag it to another day to reschedule.'}
           </p>
         </div>
         <div className="calendar-view__controls">
@@ -475,7 +470,9 @@ export function CalendarView() {
             <select value={assigneeFilter} onChange={(e) => setAssigneeFilter(e.target.value)}>
               <option value="all">Everyone ({rangeTasks.length})</option>
               {user && <option value="me">My posts ({myCount})</option>}
-              {unassignedCount > 0 && <option value="unassigned">Unassigned ({unassignedCount})</option>}
+              <option value="unassigned">Unassigned ({unassignedCount})</option>
+              {/^[0-9]+$/.test(assigneeFilter) && !people.some(p => String(p.id) === assigneeFilter && p.id !== user?.id) &&
+                <option value={assigneeFilter}>Selected person (0 scheduled)</option>}
               {people.filter((p) => !user || p.id !== user.id).map((p) => (
                 <option key={p.id} value={String(p.id)}>{p.name} ({p.count})</option>
               ))}
@@ -519,7 +516,9 @@ export function CalendarView() {
 
       <div className="calendar-view__period">{periodLabel}</div>
 
-      {loading && tasks.length === 0 ? (
+      {failed ? (
+        <p role="alert">Could not load posts. <button type="button" onClick={refresh}>Retry</button></p>
+      ) : loading ? (
         <div className="loading-spinner">Loading calendar...</div>
       ) : viewMode === 'week' ? (
         renderWeekView()
@@ -527,14 +526,14 @@ export function CalendarView() {
         renderMonthView()
       )}
 
-      {unscheduled.length > 0 && (
+      {!failed && !loading && visibleUnscheduled.length > 0 && (
         <div className="calendar-view__unscheduled">
           <h4>
-            <CalendarClock size={14} /> Unscheduled ({unscheduled.length})
+            <CalendarClock size={14} /> Unscheduled ({visibleUnscheduled.length})
           </h4>
           <p>Workboard tasks without a due date. Open one and set a date to put it on the calendar.</p>
           <div className="calendar-view__unscheduled-list">
-            {unscheduled.map((t) => renderTaskCard(t, true))}
+            {visibleUnscheduled.map((t) => renderTaskCard(t, true))}
           </div>
         </div>
       )}
@@ -562,7 +561,7 @@ export function CalendarView() {
         department={DEPARTMENT}
         isOpen={isModalOpen}
         onClose={closeModal}
-        onSave={afterSave}
+        onSave={refresh}
         initialDueDate={initialDueDate}
         initialValues={initialValues}
       />

@@ -22,7 +22,7 @@ export function ClientUpcomingMatches({ matches, searchQuery }: ClientUpcomingMa
   // Filter out completed matches - they should appear in Past Matches instead
   const activeMatches = matches.filter((match) => {
     if (!match.date) return false
-    const status = getMatchStatus(match.date, (match.status || 'scheduled') as 'scheduled' | 'cancelled')
+    const status = getMatchStatus(match.date, match.status || 'scheduled')
     // Only show upcoming and live matches, not completed ones
     return status === 'upcoming' || status === 'live'
   })

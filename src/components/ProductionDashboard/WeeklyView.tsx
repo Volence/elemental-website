@@ -1,5 +1,8 @@
 'use client'
 
+import { ProductionWeekFilter, useProductionWeek } from './ProductionWeekFilter'
+import { useProductionMatches } from './useProductionMatches'
+import { ErrorState } from '@/admin-kit'
 import React, { useState, useEffect } from 'react'
 import { Button, toast } from '@payloadcms/ui'
 import { AlertTriangle, CheckCircle, Circle, Globe, Link, Plus, RefreshCw, Target, XCircle } from 'lucide-react'
@@ -56,21 +59,20 @@ const getTeam1Name = (match: Match): React.ReactNode => {
   return 'TBD'
 }
 
-export function WeeklyView() {
-  const [matches, setMatches] = useState<Match[]>([])
+export function WeeklyView({ canCreate }: { canCreate: boolean }) {
   const [teams, setTeams] = useState<Team[]>([])
-  const [loading, setLoading] = useState(true)
   const [generating, setGenerating] = useState(false)
   const [filterRegion, setFilterRegion] = useState('all')
   const [filterPriority, setFilterPriority] = useState('all')
   const [showArchived, setShowArchived] = useState(false)
+  const { matches, setMatches, loading, loadError, fetchMatches } = useProductionMatches<Match>({ archived: showArchived })
+  const { visible, week, weeks, setWeek } = useProductionWeek(matches)
   const [editingValues, setEditingValues] = useState<Record<string, any>>({})
   const updateTimeouts = React.useRef<Record<string, NodeJS.Timeout>>({})
 
   useEffect(() => {
-    fetchMatches()
     fetchTeams()
-  }, [showArchived])
+  }, [])
 
   const fetchTeams = async () => {
     try {
@@ -79,29 +81,6 @@ export function WeeklyView() {
       setTeams(data.docs || [])
     } catch (error) {
       console.error('Error fetching teams:', error)
-    }
-  }
-
-  const fetchMatches = async () => {
-    try {
-      setLoading(true)
-      // Fetch matches from current week onwards
-      const today = new Date()
-      today.setHours(0, 0, 0, 0)
-      
-      let query = `/api/matches?where[date][greater_than_equal]=${today.toISOString()}&where[status][not_equals]=complete&sort=date&limit=100&depth=2`
-      
-      if (!showArchived) {
-        query += `&where[productionWorkflow.isArchived][not_equals]=true`
-      }
-      
-      const response = await fetch(query)
-      const data = await response.json()
-      setMatches(data.docs || [])
-    } catch (error) {
-      console.error('Error fetching matches:', error)
-    } finally {
-      setLoading(false)
     }
   }
 
@@ -230,15 +209,17 @@ export function WeeklyView() {
         })
       )
 
-      await fetch(`/api/matches/${matchId}`, {
+      const response = await fetch(`/api/matches/${matchId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updateData),
       })
+      if (!response.ok) throw new Error('Could not update team')
       toast.success(teamNum === 1 ? 'Team 1 updated' : 'Opponent updated')
     } catch (error) {
       console.error('Error updating team:', error)
       toast.error('Failed to update team')
+      await fetchMatches()
     }
   }
 
@@ -276,70 +257,37 @@ export function WeeklyView() {
     updateTeamField(matchId, teamNum, newType, newValue)
   }
 
-  const updateMatchField = async (matchId: number, field: string, value: any) => {
+  // Only send the edited field. A whole workflow from an older tab can
+  // overwrite signups and assignments that arrived after the weekly view loaded.
+  const updateMatchField = (matchId: number, field: 'faceitLobby' | 'priority', value: string) => {
     const key = `${matchId}-${field}`
-    
-    // Update local state immediately for responsive UI
     setEditingValues(prev => ({ ...prev, [key]: value }))
-    
-    // Also update the matches array immediately for dropdowns/selects
-    setMatches(prevMatches => 
-      prevMatches.map(match => {
-        if (match.id !== matchId) return match
-        
-        // Handle nested productionWorkflow field
-        if (field === 'productionWorkflow') {
-          return { ...match, productionWorkflow: value }
-        }
-        
-        // Handle regular fields
-        return { ...match, [field]: value }
-      })
-    )
-    
-    // Clear existing timeout
-    if (updateTimeouts.current[key]) {
-      clearTimeout(updateTimeouts.current[key])
-    }
-    
-    // Debounce the actual API call (wait 1 second after user stops typing)
+    clearTimeout(updateTimeouts.current[key])
     updateTimeouts.current[key] = setTimeout(async () => {
       try {
-        const match = matches.find(m => m.id === matchId)
-        const updateData: any = { [field]: value }
-        
-        // Smart title update: Auto-update title when opponent changes IF:
-        // 1. Opponent was TBD/empty OR
-        // 2. Match is standard type (not showmatch/special) OR  
-        // 3. Title follows standard "X vs Y" pattern
-        if (field === 'opponent' && match) {
-          const oldOpponent = match.opponent || ''
-          const isOldOpponentTBD = !oldOpponent || oldOpponent.toLowerCase().includes('tbd')
-          const isStandardType = !match.matchType || match.matchType === 'regular' || match.matchType === 'league'
-          const followsStandardPattern = match.title && match.title.includes(' vs ')
-          
-          if (isOldOpponentTBD || isStandardType || followsStandardPattern) {
-            const teamName = match.team?.name || 'Team'
-            updateData.title = `${teamName} vs ${value}`
-          }
-        }
-        
-        await fetch(`/api/matches/${matchId}`, {
+        const response = await fetch(`/api/matches/${matchId}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(updateData),
+          body: JSON.stringify(field === 'priority' ? { productionWorkflow: { priority: value } } : { faceitLobby: value }),
         })
+        if (!response.ok) throw new Error('Could not save the match')
+        const { doc } = await response.json()
+        setMatches(prev => prev.map(match => match.id === matchId ? {
+          ...match, productionWorkflow: doc.productionWorkflow, faceitLobby: doc.faceitLobby,
+        } : match))
         toast.success('Match updated')
-        
-        // Refresh match data to get updated title
-        if (updateData.title) {
-          await fetchMatches()
-        }
-      } catch (error) {
-        console.error('Error updating match:', error)
+      } catch {
         toast.error('Failed to update match')
+        await fetchMatches()
+      } finally {
+        setEditingValues(prev => {
+          if (prev[key] !== value) return prev
+          const next = { ...prev }
+          delete next[key]
+          return next
+        })
       }
-    }, 1000)
+    }, field === 'priority' ? 0 : 600)
   }
 
   const getCoverageIcon = (status?: string) => {
@@ -361,7 +309,7 @@ export function WeeklyView() {
   }
 
   // Filter matches
-  const filteredMatches = matches.filter(match => {
+  const filteredMatches = visible.filter(match => {
     if (filterRegion !== 'all' && match.region !== filterRegion) return false
     if (filterPriority !== 'all' && match.productionWorkflow?.priority !== filterPriority) return false
     return true
@@ -372,6 +320,7 @@ export function WeeklyView() {
   const teamMatches = filteredMatches.filter(m => m.matchType === 'team-match' || !m.matchType)
   const orgEvents = filteredMatches.filter(m => m.matchType && m.matchType !== 'team-match')
 
+  if (loadError) return <ErrorState message="Could not load upcoming matches." onRetry={fetchMatches} />
   if (loading) {
     return <div className="production-dashboard__loading">Loading matches...</div>
   }
@@ -382,7 +331,7 @@ export function WeeklyView() {
         <div className="production-dashboard__header-content">
           <h2>Weekly View</h2>
           <p className="production-dashboard__subtitle">
-            View and edit all matches for this week
+            Review upcoming matches and update lobby details
           </p>
           
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem', margin: '1rem 0' }}>
@@ -390,7 +339,7 @@ export function WeeklyView() {
               <Globe size={14} /> <strong>Timezone:</strong> {Intl.DateTimeFormat().resolvedOptions().timeZone}
             </div>
             
-            <div className="production-dashboard__actions" style={{ margin: 0 }}>
+            {canCreate && <div className="production-dashboard__actions" style={{ margin: 0 }}>
               <Button onClick={addManualMatch}>
                 <Plus size={12} /> Add Match
               </Button>
@@ -400,22 +349,22 @@ export function WeeklyView() {
               <Button onClick={generateWeeklyMatches} disabled={generating}>
                 {generating ? 'Generating...' : <><RefreshCw size={12} /> Generate This Week</>}
               </Button>
-            </div>
+            </div>}
           </div>
 
           <details className="production-dashboard__instructions">
             <summary>Quick Start Guide</summary>
             <ol>
-              <li>If you just bulk-assigned teams, click &quot;Sync Tournament Teams&quot; first</li>
-              <li>Click &quot;Generate This Week's Matches&quot; to auto-create matches from tournament templates</li>
+              {canCreate && <li>After assigning teams to a tournament, click Sync, then Generate This Week.</li>}
               <li>Edit opponent names and lobby codes directly in the table</li>
               <li>Set priority levels for matches</li>
-              <li>Click &quot;Edit&quot; to open the full match page for staff signups</li>
+              <li>Use Staff Signups to volunteer and Assignment to choose a crew</li>
             </ol>
           </details>
         </div>
       </div>
 
+      <ProductionWeekFilter week={week} weeks={weeks} setWeek={setWeek} />
       <div className="production-dashboard__filters">
         <label>
           Region:
@@ -462,7 +411,7 @@ export function WeeklyView() {
       <section className="production-dashboard__section">
         <h3>Team Matches ({teamMatches.length})</h3>
         {teamMatches.length === 0 ? (
-          <p className="production-dashboard__empty">No team matches found. Click "Generate This Week's Matches" to create them.</p>
+          <p className="production-dashboard__empty">No team matches found.{canCreate && ' Use Generate This Week to create them.'}</p>
         ) : (
           <div className="production-dashboard__table-wrapper">
             <table className="production-dashboard__table">
@@ -481,7 +430,7 @@ export function WeeklyView() {
               </thead>
               <tbody>
                 {teamMatches.map((match) => {
-                  const opponentKey = `${match.id}-opponent`
+                  const priorityKey = `${match.id}-priority`
                   const lobbyKey = `${match.id}-faceitLobby`
                   return (
                     <tr key={match.id}>
@@ -563,11 +512,10 @@ export function WeeklyView() {
                       </td>
                       <td>
                         <select
-                          value={match.productionWorkflow?.priority || 'none'}
-                          onChange={(e) => updateMatchField(match.id, 'productionWorkflow', {
-                            ...match.productionWorkflow,
-                            priority: e.target.value
-                          })}
+                          aria-label={`Priority for ${match.title}`}
+                          value={editingValues[priorityKey] ?? match.productionWorkflow?.priority ?? 'none'}
+                          disabled={editingValues[priorityKey] !== undefined}
+                          onChange={e => updateMatchField(match.id, 'priority', e.target.value)}
                           className="production-dashboard__inline-select"
                         >
                           <option value="none">None</option>

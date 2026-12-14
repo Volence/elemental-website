@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import prisma from '@/lib/prisma'
 import { getUserScope } from '@/access/scrimScope'
-import { authenticateWithAccess, authError } from '@/utilities/apiAuth'
+import { mayEditScore } from '@/access/scrimMap'
+import { authError } from '@/utilities/apiAuth'
 
 /**
  * PATCH /api/scrim-score-override
@@ -16,27 +17,16 @@ export async function PATCH(req: NextRequest) {
       return authError(401, 'Unauthorized')
     }
 
-    // Only staff, or anyone with resolved team access, can edit scores
-    const auth = await authenticateWithAccess()
-    const canEdit = auth.success && (auth.data.access.canManagePeople || auth.data.access.teamIds.size > 0)
-    if (!canEdit) {
-      return authError(403, 'Forbidden')
+    const body = await req.json().catch(() => null)
+    const { mapDataId, score } = body ?? {}
+    if (!Number.isInteger(mapDataId) || mapDataId < 1 || mapDataId > 2147483647) {
+      return authError(400, 'A valid map ID is required')
     }
-
-    const body = await req.json()
-    const { mapDataId, score } = body as { mapDataId: number; score: string | null }
-
-    if (!mapDataId || typeof mapDataId !== 'number') {
-      return NextResponse.json({ error: 'mapDataId is required' }, { status: 400 })
+    const match = typeof score === 'string' ? score.trim().match(/^(\d+)\s*-\s*(\d+)$/) : null
+    if (score !== null && (!match || !match.slice(1).every(s => Number.isSafeInteger(Number(s))))) {
+      return authError(400, 'Enter both scores as whole numbers, for example 3 - 1.')
     }
-
-    // Validate score format if provided
-    if (score !== null && score !== undefined) {
-      const trimmed = score.trim()
-      if (!/^\d+\s*-\s*\d+$/.test(trimmed)) {
-        return NextResponse.json({ error: 'Score must be in format "N - N" (e.g. "3 - 1")' }, { status: 400 })
-      }
-    }
+    const normalizedScore = match ? `${Number(match[1])} - ${Number(match[2])}` : null
 
     // Verify the map data exists and get its parent scrim for team scoping
     const mapData = await prisma.scrimMapData.findUnique({
@@ -52,19 +42,7 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: 'Scrim not found' }, { status: 404 })
     }
 
-    // Team scoping: non-full-access users can only edit scrims for their teams
-    if (!scope.isFullAccess) {
-      const hasAccess = (scrim.payloadTeamId && scope.teamIds.includes(scrim.payloadTeamId))
-        || (scrim.payloadTeamId2 && scope.teamIds.includes(scrim.payloadTeamId2))
-      if (!hasAccess) {
-        return authError(403, 'Forbidden')
-      }
-    }
-
-    // Normalize score format: "3-1" → "3 - 1"
-    const normalizedScore = score
-      ? score.trim().replace(/\s*-\s*/, ' - ')
-      : null
+    if (!mayEditScore(scope, scrim.payloadTeamId, scrim.payloadTeamId2)) return authError(403, 'Forbidden')
 
     await prisma.scrimMapData.update({
       where: { id: mapDataId },
@@ -72,8 +50,8 @@ export async function PATCH(req: NextRequest) {
     })
 
     return NextResponse.json({ success: true, mapDataId, score: normalizedScore })
-  } catch (error: any) {
+  } catch (error) {
     console.error('[scrim-score-override] Error:', error)
-    return NextResponse.json({ error: error.message || 'Internal server error' }, { status: 500 })
+    return NextResponse.json({ error: 'Could not save the score. Please try again.' }, { status: 500 })
   }
 }

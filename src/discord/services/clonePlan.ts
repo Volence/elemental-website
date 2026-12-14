@@ -146,3 +146,11 @@ export function findByName<T extends { name: string }>(items: T[], name: string)
   const lower = name.toLowerCase()
   return items.find((i) => i.name.toLowerCase() === lower)
 }
+
+/** A skipped allow can narrow access. A skipped deny could expose a private channel. */
+export function clonePermissions(overwrites: CloneOverwrite[], ids: Map<string, string>) {
+  if (overwrites.some(o => !ids.has(o.roleId) && BigInt(o.deny) !== 0n)) {
+    throw new Error('Cannot copy a permission denial. Include the missing role and retry.')
+  }
+  return buildOverwrites(overwrites, ids)
+}

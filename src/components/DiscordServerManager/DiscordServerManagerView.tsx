@@ -148,6 +148,7 @@ const DiscordServerManagerView = () => {
 
   const [servers, setServers] = useState<Array<{ id: number; label: string; guildId: string; isPrimary: boolean; region?: string | null }>>([])
   const [selectedServerId, setSelectedServerId] = useState<string>('')
+  const currentServer = useRef('')
   const serverIdMounted = useRef(false)
 
   useEffect(() => {
@@ -199,6 +200,7 @@ const DiscordServerManagerView = () => {
       : servers.find((s) => String(s.id) === selectedServerId)?.guildId
 
   const loadServerStructure = async () => {
+    if (selectedServerId !== currentServer.current) return
     try {
       setLoading(true)
       setError(null)
@@ -207,15 +209,17 @@ const DiscordServerManagerView = () => {
         throw new Error('Failed to load server structure')
       }
       const data = await response.json()
+      if (selectedServerId !== currentServer.current) return
       setStructure(data)
     } catch (err: any) {
-      setError(err.message)
+      if (selectedServerId === currentServer.current) setError(err.message)
     } finally {
-      setLoading(false)
+      if (selectedServerId === currentServer.current) setLoading(false)
     }
   }
 
   const loadServerStats = async () => {
+    if (selectedServerId !== currentServer.current) return
     try {
       setLoading(true)
       setError(null)
@@ -224,15 +228,17 @@ const DiscordServerManagerView = () => {
         throw new Error('Failed to load server statistics')
       }
       const data = await response.json()
+      if (selectedServerId !== currentServer.current) return
       setStats(data)
     } catch (err: any) {
-      setError(err.message)
+      if (selectedServerId === currentServer.current) setError(err.message)
     } finally {
-      setLoading(false)
+      if (selectedServerId === currentServer.current) setLoading(false)
     }
   }
 
   const loadServerHealth = async () => {
+    if (selectedServerId !== currentServer.current) return
     try {
       setLoading(true)
       setError(null)
@@ -241,11 +247,12 @@ const DiscordServerManagerView = () => {
         throw new Error('Failed to load server health')
       }
       const data = await response.json()
+      if (selectedServerId !== currentServer.current) return
       setHealth(data)
     } catch (err: any) {
-      setError(err.message)
+      if (selectedServerId === currentServer.current) setError(err.message)
     } finally {
-      setLoading(false)
+      if (selectedServerId === currentServer.current) setLoading(false)
     }
   }
 
@@ -382,13 +389,6 @@ const DiscordServerManagerView = () => {
         message: `Created category "${result.category.name}" with ${result.channels.length} channels`,
         type: 'success'
       })
-    } catch (err: any) {
-      setAlertModal({
-        isOpen: true,
-        title: 'Error',
-        message: err.message,
-        type: 'error'
-      })
     } finally {
       setApplyingTemplate(false)
     }
@@ -512,21 +512,24 @@ const DiscordServerManagerView = () => {
   }
 
   const handleDeleteCategory = (id: string, name: string) => {
+    const childIds = structure?.categories.find(c => c.id === id)?.channels.map(c => c.id)
+    if (!childIds) return
     setConfirmModal({
       isOpen: true,
       title: 'Delete Category',
-      message: `Are you sure you want to delete the category "${name}"? All channels in this category will also be deleted. This action cannot be undone.`,
+      message: `Are you sure you want to delete the category "${name}"? This also deletes all ${childIds.length} channels in the category. This action cannot be undone.`,
       confirmType: 'danger',
       onConfirm: async () => {
         try {
           const response = await fetch('/api/discord/server/delete', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id, type: 'category', serverId: selectedServerId || undefined }),
+            body: JSON.stringify({ id, childIds, type: 'category', serverId: selectedServerId || undefined }),
           })
 
           if (!response.ok) {
             const error = await response.json()
+            await loadServerStructure()
             throw new Error(error.error || 'Failed to delete category')
           }
 
@@ -580,39 +583,29 @@ const DiscordServerManagerView = () => {
   const handleConfirmCreateChannel = async (channelName: string, channelType: number) => {
     const { categoryId } = createChannelModal
     
-    try {
-      const response = await fetch('/api/discord/server/create-channel', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: channelName,
-          type: channelType,
-          parentId: categoryId,
-          serverId: selectedServerId || undefined,
-        }),
-      })
+    const response = await fetch('/api/discord/server/create-channel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: channelName,
+        type: channelType,
+        parentId: categoryId,
+        serverId: selectedServerId || undefined,
+      }),
+    })
 
-      if (!response.ok) {
-        const error = await response.json()
-        throw new Error(error.error || 'Failed to create channel')
-      }
-
-      await loadServerStructure()
-      setAlertModal({
-        isOpen: true,
-        title: 'Success',
-        message: `Channel "${channelName}" created successfully!`,
-        type: 'success'
-      })
-    } catch (err: any) {
-      setAlertModal({
-        isOpen: true,
-        title: 'Error',
-        message: err.message,
-        type: 'error'
-      })
-      throw err // Re-throw to let modal handle it
+    if (!response.ok) {
+      const error = await response.json()
+      throw new Error(error.error || 'Failed to create channel')
     }
+
+    await loadServerStructure()
+    setAlertModal({
+      isOpen: true,
+      title: 'Success',
+      message: `Channel "${channelName}" created successfully!`,
+      type: 'success'
+    })
   }
 
   const handleRenameChannel = async (id: string, newName: string) => {
@@ -722,85 +715,17 @@ const DiscordServerManagerView = () => {
     })
   }
 
-  const handleReorderCategories = async (fromIndex: number, toIndex: number) => {
-    if (!structure) return
-    
+  const reorder = async (id: string, targetId: string, parentId?: string) => {
     try {
-      const category = structure.categories[fromIndex]
-      
-      // Use toIndex as the new position directly
-      const newPosition = toIndex
-
       const response = await fetch('/api/discord/server/move', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: category.id,
-          position: newPosition,
-          type: 'category',
-          serverId: selectedServerId || undefined,
-        }),
+        body: JSON.stringify({ id, targetId, parentId, type: parentId ? 'channel' : 'category', serverId: selectedServerId || undefined }),
       })
-
-      if (!response.ok) {
-        const error = await response.json()
-        throw new Error(error.error || 'Failed to reorder category')
-      }
-
+      if (!response.ok) throw new Error((await response.json()).error || 'Failed to reorder')
       await loadServerStructure()
-    } catch (err: any) {
-      setAlertModal({
-        isOpen: true,
-        title: 'Error',
-        message: err.message,
-        type: 'error'
-      })
-    }
-  }
-
-  const handleReorderChannels = async (categoryId: string, fromIndex: number, toIndex: number) => {
-    if (!structure) return
-    
-    const category = structure.categories.find(c => c.id === categoryId)
-    if (!category) return
-
-    try {
-      const channel = category.channels[fromIndex]
-      
-      // Use toIndex as the new position directly
-      const newPosition = toIndex
-
-      const response = await fetch('/api/discord/server/move', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: channel.id,
-          position: newPosition,
-          parentId: categoryId,
-          type: 'channel',
-          serverId: selectedServerId || undefined,
-        }),
-      })
-
-      if (!response.ok) {
-        const error = await response.json()
-        throw new Error(error.error || 'Failed to reorder channel')
-      }
-
-      await loadServerStructure()
-      setAlertModal({
-        isOpen: true,
-        title: 'Success',
-        message: 'Channel reordered successfully!',
-        type: 'success'
-      })
-    } catch (err: any) {
-      setAlertModal({
-        isOpen: true,
-        title: 'Error',
-        message: err.message,
-        type: 'error'
-      })
+    } catch (err) {
+      setAlertModal({ isOpen: true, title: 'Could not reorder', message: (err as Error).message, type: 'error' })
     }
   }
 
@@ -810,7 +735,7 @@ const DiscordServerManagerView = () => {
         <div className="server-info">
           {structure && (
             <span className="member-count">
-              {structure.memberCount} members
+              {structure.memberCount} {structure.memberCount === 1 ? 'member' : 'members'}
             </span>
           )}
         </div>
@@ -822,6 +747,11 @@ const DiscordServerManagerView = () => {
           <select
             value={selectedServerId}
             onChange={(e) => {
+              currentServer.current = e.target.value
+              setSelectedCategoryId('')
+              setStructure(null)
+              setStats(null)
+              setHealth(null)
               setSelectedServerId(e.target.value)
               const primaryNow = e.target.value === '' || servers.find((s) => String(s.id) === e.target.value)?.isPrimary
               if (!primaryNow && ['team-cards', 'announcements', 'twitch-live', 'faceit-updates'].includes(activeTab)) {
@@ -829,6 +759,7 @@ const DiscordServerManagerView = () => {
               }
             }}
           >
+            {!servers.some(s => s.isPrimary) && <option value="">Primary server</option>}
             {servers.map((s) => (
               <option key={s.id} value={s.isPrimary ? '' : String(s.id)}>
                 {s.label}{!s.isPrimary && s.region ? ` - ${s.region}` : ''}
@@ -890,11 +821,10 @@ const DiscordServerManagerView = () => {
             </div>
 
             <div className="categories-list">
-              {structure.categories.map((category, index) => (
+              {structure.categories.map((category) => (
                 <CategoryItem
                   key={category.id}
                   category={category}
-                  index={index}
                   onRename={handleRenameCategory}
                   onDelete={handleDeleteCategory}
                   onCopyId={handleCopyId}
@@ -905,8 +835,8 @@ const DiscordServerManagerView = () => {
                   onChannelClone={handleCloneChannel}
                   onChannelCopyId={handleCopyId}
                   onRefresh={loadServerStructure}
-                  onReorder={handleReorderCategories}
-                  onChannelReorder={handleReorderChannels}
+                  onReorder={reorder}
+                  onChannelReorder={(parent, id, target) => reorder(id, target, parent)}
                 />
               ))}
             </div>
@@ -1253,7 +1183,7 @@ const DiscordServerManagerView = () => {
         )}
 
         {activeTab === 'watched-threads' && (
-          <WatchedThreadsTab serverId={selectedServerId || undefined} guildId={selectedGuildId} />
+          <WatchedThreadsTab key={selectedGuildId} serverId={selectedServerId || undefined} guildId={selectedGuildId} />
         )}
 
         {activeTab === 'faceit-updates' && (
@@ -1264,6 +1194,8 @@ const DiscordServerManagerView = () => {
 
         {activeTab === 'provision-team' && (
           <ProvisionTeamTab
+            key={selectedServerId}
+            serverName={servers.find(s => selectedServerId ? String(s.id) === selectedServerId : s.isPrimary)?.label || 'Primary server'}
             serverId={selectedServerId || undefined}
             onAlert={(title, message, type) => setAlertModal({ isOpen: true, title, message, type })}
           />
@@ -1303,6 +1235,8 @@ const DiscordServerManagerView = () => {
       />
 
       <EditTemplateModal
+        key={selectedServerId}
+        serverId={selectedServerId}
         isOpen={editTemplateModal.isOpen}
         template={editTemplateModal.template}
         onClose={() => setEditTemplateModal({ isOpen: false, template: null })}

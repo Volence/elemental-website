@@ -7,6 +7,7 @@ export async function register() {
 
     // Set up global error handlers for unhandled errors
     setupGlobalErrorHandlers()
+    if (process.env.DEPLOY_PROBE_ONLY === 'true' || process.env.NEXT_BUILD_SKIP_DB === '1') return
 
     // Auto-trigger Payload initialization on startup (all server envs).
     // Payload's onInit is what registers the Discord slash commands, connects

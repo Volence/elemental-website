@@ -48,7 +48,7 @@ The Discord integration consolidates multiple bot functionalities into a single 
 - Displays all teams and staff as rich Discord embeds
 - Auto-updates when rosters, logos, or SR changes
 - Sorted by region → division → SR
-- Full refresh on new team creation
+- Reuses messages in order when teams or staff change
 
 **Staff Cards:**
 - Grouped by department (Casters, Observers, Production, etc.)
@@ -74,23 +74,23 @@ The Discord integration consolidates multiple bot functionalities into a single 
 Public slash commands anyone in the Discord server can use:
 
 #### `/team info [team-name]`
-Shows team overview with logo, SR, roster, coaches, manager, achievements.
+Shows team overview with logo, SR, roster, coaches, manager, captains and achievements.
 
-#### `/team upcoming matches [team-name]`
-Lists next 5 upcoming matches with:
+#### `/team matches [team-name]`
+Lists up to 10 scheduled matches. Each entry includes the following details.
 - Date/time
 - Opponent
 - Match type (FACEIT, Tournament, Scrim)
 - Lobby link (if available)
 
-#### `/team match history [team-name]`
-Shows last 10 matches with:
+#### `/team history [team-name]`
+Shows up to 15 completed matches from the current FACEIT season if configured. Enter a season name or use `season:all` to search across seasons.
 - Date
 - Opponent
-- Result (Won/Lost)
+- Result (win, loss or draw)
 - VOD link (if available)
 - Lobby link (if available)
-- Overall record at top
+- Record for the matches shown
 
 #### `/team faceit [team-name]`
 Displays current FaceIt season stats:
@@ -105,12 +105,12 @@ Displays current FaceIt season stats:
 
 **Location:** `/admin/globals/discord-server-manager` (Admin-only)
 
-Comprehensive Discord server management interface with 4 tabs:
+Choose the destination in the server picker before editing. The clone tool has its own destination selector.
 
 #### **Server Structure**
 - View entire server layout (categories + channels)
-- Create, rename, delete, clone channels/categories
-- Move/reorder via drag-and-drop
+- Add, rename, delete and clone channels. Use Templates to create categories.
+- Drag channels within a category. Discord sorts voice and stage channels separately from text and forum channels.
 - Copy IDs for reference
 
 **Channel Types Supported:**
@@ -127,7 +127,7 @@ Comprehensive Discord server management interface with 4 tabs:
 - Set default permissions per role
 
 **Template Features:**
-- 19 common Discord permissions per role
+- Choose Inherit, Allow or Deny for each role permission
 - Searchable role dropdown (100+ roles supported)
 - Drag-and-drop channel reordering
 - Channel type selection (text/voice/forum)
@@ -283,18 +283,16 @@ https://discord.com/oauth2/authorize?client_id=YOUR_CLIENT_ID&permissions=859006
 
 ### 5. Deploy & Register Commands
 
-After deploying the app with the bot token configured:
+The bot registers slash commands on startup. To retry a failed registration, open **Discord Server Manager → Servers** and select **Re-register commands** for the affected server. This keeps the server settings intact. Check that the bot has the `applications.commands` scope and that the regional server is active. Only the primary server gets `/calendar` and `/pug`.
 
-**Automatic Registration:**
-- Slash commands auto-register on bot startup
-- Takes 5-10 seconds to appear in Discord
-- Refresh Discord if commands don't show immediately
+### 6. Match days and broadcasts
 
-**Manual Registration (if needed):**
-```bash
-# Via API route
-curl -X POST http://your-domain.com/api/discord/register-commands
-```
+The game day starts at 08:00 UTC and ends just before the next 08:00 UTC. This keeps late North American games with the previous evening’s EU matches.
+
+- `/matches` lists games across regions. `/matches-post` prepares copy for one region.
+- `/daily-results` refreshes FACEIT and lists completed games for that region. If the refresh fails or takes more than 45 seconds, the reply flags saved scores. Check those results before sharing.
+- `/casting-sheet` uses the production schedule and includes partial or full coverage. Specify a team for a direct lookup.
+- If a stream announcement menu expires after a schedule or stream change, reopen it from the current staff post and select the stream again.
 
 ---
 
@@ -305,12 +303,12 @@ curl -X POST http://your-domain.com/api/discord/register-commands
 #### **Managing Team Cards**
 1. Edit teams in admin panel (`/admin/collections/teams`)
 2. Cards auto-update on save
-3. New teams trigger full refresh (all cards reposted in order)
-4. Manual refresh: `POST /api/discord/team-cards` with `{"refreshAll": true}`
+3. Team and staff changes reorder existing messages in place. Use **Soft Refresh** to correct drift without replacing the messages.
+4. A full rebuild deletes and reposts the directory embeds. Use it only when you want new messages.
 
 #### **Using Discord Server Manager**
 1. Navigate to `/admin/globals/discord-server-manager`
-2. Select tab (Structure, Templates, Statistics, Health Check)
+2. Check the server picker, then select a tab.
 3. Use drag-and-drop or buttons for operations
 4. Changes apply immediately to Discord server
 
@@ -323,11 +321,25 @@ curl -X POST http://your-domain.com/api/discord/register-commands
 
 #### **Applying Templates**
 1. Go to **Templates** tab
-2. Click "Apply" on desired template
+2. Select the desired template, then choose **Create Category**.
 3. Customize category name and channel names
 4. Check "Make private" if needed
 5. Remove unwanted channels (optional)
 6. Click "Create Category"
+
+The template creates channels with the category’s role permissions. Individual channel and member overrides are excluded. Select **Make private** to deny visibility to `@everyone`. Check the roles that explicitly allow visibility. If a role is missing or ambiguous, edit the template for the destination before trying again.
+
+#### Provision a team
+
+Select the server, open **Provision Team**, and choose a team with a primary color and no existing Discord links. Confirm the destination and preview before starting. The tool creates two roles, a private category, seven channels and six forum posts. It links the Availability, Calendar, Schedule and Scrim Codes threads to the team. Assigning roles to individual members remains manual.
+
+If a template or team setup stops partway through, retry with the same server and settings. The tool saves created IDs in Payload and checks them before continuing. If it reports that a saved object is missing or changed, inspect the listed ID in Discord. Avoid renaming the category or deleting partially created channels during recovery.
+
+#### Copy server structure and onboarding
+
+Use **Clone Server** to choose the target and review roles, channels and server settings. Existing items are skipped by name. Check the report for any failed items, especially missing roles required for channel permissions. Cloning does not reconcile later changes.
+
+In **Servers**, **Copy onboarding** replaces the destination’s questions and defaults. The tool matches roles and channels by name. Resolve duplicate names or missing required choices before retrying. Review optional role and channel links afterward, since partial matches can omit them.
 
 ### For Team Managers:
 
@@ -335,8 +347,8 @@ Team managers can use team lookup commands in Discord to check their team's stat
 
 ```
 /team info bug
-/team upcoming matches bug
-/team match history bug
+/team matches bug
+/team history bug
 /team faceit bug
 ```
 
@@ -412,8 +424,8 @@ src/
 │   ├── commands/
 │   │   ├── index.ts              # Command registration
 │   │   ├── team-info.ts          # /team info command
-│   │   ├── team-matches.ts       # /team upcoming matches
-│   │   ├── team-history.ts       # /team match history
+│   │   ├── team-matches.ts       # /team matches
+│   │   ├── team-history.ts       # /team history
 │   │   └── team-faceit.ts        # /team faceit command
 │   ├── services/
 │   │   └── teamCards.ts          # Team card posting/updating
@@ -422,7 +434,7 @@ src/
 │
 ├── app/api/discord/
 │   ├── team-cards/route.ts       # Team card refresh API
-│   ├── register-commands/route.ts # Command registration API
+│   ├── servers/register/route.ts # Server and command registration
 │   ├── server/
 │   │   ├── structure/route.ts    # Get server structure
 │   │   ├── stats/route.ts        # Get server statistics

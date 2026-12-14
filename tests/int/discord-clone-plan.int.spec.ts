@@ -3,6 +3,7 @@ import {
   orderRolesForStamp,
   filterSource,
   buildOverwrites,
+  clonePermissions,
   findByName,
   type CloneSource,
   type CloneSelection,
@@ -93,4 +94,10 @@ describe('findByName', () => {
     expect(findByName(items, 'GENERAL')?.id).toBe('2')
     expect(findByName(items, 'missing')).toBeUndefined()
   })
+})
+
+it('prevents cloning private rooms without the role that restricts them', () => {
+  const rules = source.categories[0].channels[0].overwrites
+  expect(() => clonePermissions(rules, new Map())).toThrow(/denial/)
+  expect(clonePermissions(rules, new Map([['everyone', 'target']]))).toEqual([{ id: 'target', allow: '0', deny: '1024' }])
 })

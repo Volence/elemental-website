@@ -1,3 +1,4 @@
+import { canViewEventList } from '@/access/resolve'
 import type { CollectionConfig } from 'payload'
 import { authenticated, department, hideUnless } from '@/access'
 
@@ -55,7 +56,7 @@ export const GlobalCalendarEvents: CollectionConfig = {
     defaultColumns: ['title', 'eventType', 'region', 'dateStart', 'dateEnd', 'publishToDiscord'],
     description: 'Global calendar events for competitive dates, tournaments, and community events',
     group: 'Organization',
-    hidden: hideUnless((a) => a.canManagePeople || a.teamIds.size > 0 || Object.values(a.departments).some((l) => l !== 'none')),
+    hidden: hideUnless(canViewEventList),
     listSearchableFields: ['title', 'description'],
     components: {
       // The list lives at /admin/calendar-events (src/components/CalendarEventsList)

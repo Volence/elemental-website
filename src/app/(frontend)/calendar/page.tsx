@@ -47,7 +47,6 @@ export default async function CalendarPage() {
       and: [
         { date: { greater_than_equal: now.toISOString() } },
         ...ON_BROADCAST_SCHEDULE,
-        { status: { not_equals: 'complete' } },
       ],
     },
     sort: 'date',

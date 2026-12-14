@@ -1,3 +1,4 @@
+import { validDiscordName } from '@/discord/channelTypes'
 import { NextRequest, NextResponse } from 'next/server'
 import { ensureDiscordClient } from '@/discord/bot'
 import { ChannelType } from 'discord.js'
@@ -13,8 +14,8 @@ export async function POST(request: NextRequest) {
   try {
     const { id, name, type, serverId } = await request.json()
 
-    if (!id || !name) {
-      return NextResponse.json({ error: 'ID and name are required' }, { status: 400 })
+    if (!id || !validDiscordName(name) || !['category', 'channel'].includes(type)) {
+      return NextResponse.json({ error: 'Select a channel or category and use a name of 1–100 characters.' }, { status: 400 })
     }
 
     const client = await ensureDiscordClient()
@@ -49,11 +50,11 @@ export async function POST(request: NextRequest) {
 
     // Rename the channel/category
     try {
-      if (type === 'category' && channel.type !== ChannelType.GuildCategory) {
-        return NextResponse.json({ error: 'Not a category' }, { status: 400 })
+      if ((type === 'category') !== (channel.type === ChannelType.GuildCategory)) {
+        return NextResponse.json({ error: 'Channel type changed. Refresh the server.' }, { status: 400 })
       }
 
-      await channel.setName(name)
+      await channel.setName(name.trim())
       
       return NextResponse.json({ success: true, name: channel.name })
     } catch (renameError: any) {

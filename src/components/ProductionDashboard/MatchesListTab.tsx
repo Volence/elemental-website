@@ -1,5 +1,6 @@
 'use client'
 
+import Link from 'next/link'
 import React, { useEffect, useState, useCallback } from 'react'
 import { ExternalLink, Plus, ChevronLeft, ChevronRight, Search, Filter } from 'lucide-react'
 
@@ -18,7 +19,7 @@ interface Match {
   matchType?: string
 }
 
-export function MatchesListTab() {
+export function MatchesListTab({ canCreate }: { canCreate: boolean }) {
   const [matches, setMatches] = useState<Match[]>([])
   const [loading, setLoading] = useState(true)
   const [page, setPage] = useState(1)
@@ -120,7 +121,6 @@ export function MatchesListTab() {
           <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
             <option value="all">All Statuses</option>
             <option value="scheduled">Scheduled</option>
-            <option value="live">Live</option>
             <option value="complete">Complete</option>
             <option value="cancelled">Cancelled</option>
           </select>
@@ -128,20 +128,20 @@ export function MatchesListTab() {
 
         <div className="collection-list-tab__actions">
           <span className="collection-list-tab__count">{totalDocs} matches</span>
-          <a
+          {canCreate && <Link
             href="/admin/collections/matches/create"
             className="collection-list-tab__btn collection-list-tab__btn--primary"
           >
             <Plus size={14} />
             <span>New Match</span>
-          </a>
-          <a
+          </Link>}
+          <Link
             href="/admin/collections/matches"
             className="collection-list-tab__btn"
           >
             <ExternalLink size={14} />
             <span>Full View</span>
-          </a>
+          </Link>
         </div>
       </div>
 
@@ -172,9 +172,9 @@ export function MatchesListTab() {
               matches.map((match) => (
                 <tr key={match.id} className="collection-list-tab__row">
                   <td className="collection-list-tab__title">
-                    <a href={`/admin/collections/matches/${match.id}`}>
+                    <Link href={`/admin/collections/matches/${match.id}`}>
                       {match.title || `Match #${match.id}`}
-                    </a>
+                    </Link>
                   </td>
                   <td>{formatDate(match.date)}</td>
                   <td>{getTeamName(match, 'team1')}</td>
@@ -186,12 +186,12 @@ export function MatchesListTab() {
                     </span>
                   </td>
                   <td>
-                    <a
+                    <Link
                       href={`/admin/collections/matches/${match.id}`}
                       className="collection-list-tab__edit-link"
                     >
                       Edit
-                    </a>
+                    </Link>
                   </td>
                 </tr>
               ))

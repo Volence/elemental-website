@@ -1,6 +1,10 @@
 'use client'
 
-import React, { useState, useEffect, createContext, useContext } from 'react'
+import { ProductionWeekFilter, useProductionWeek } from './ProductionWeekFilter'
+import { computeCoverageStatus } from '@/utilities/productionCoverage'
+import { useProductionMatches } from './useProductionMatches'
+import { ErrorState } from '@/admin-kit'
+import React, { useState, createContext, useContext } from 'react'
 import { toast } from '@payloadcms/ui'
 import { AlertTriangle, CheckCircle, Globe, XCircle, ChevronDown, ChevronRight, X, Eye, Clapperboard, Focus, Mic, Plus, Users } from 'lucide-react'
 import { slotSignups, assignedElsewhere, type SlotSignups } from '@/utilities/productionSignups'
@@ -189,7 +193,11 @@ function RoleRow({ matchId, roleName, roleKey, roleIcon, minSlots, signups, assi
           return (
             <button
               key={`s-${idx}`}
-              onClick={() => userId && onAssign(matchId, roleKey, userId, style)}
+              onClick={() => {
+                if (!userId) return
+                if (busyOn && !window.confirm(`${name} is already assigned to ${busyOn} at this time. Assign them to both matches?`)) return
+                onAssign(matchId, roleKey, userId, style)
+              }}
               className={`assignment-v2__person-pill assignment-v2__person-pill--available${busyOn ? ' assignment-v2__person-pill--busy' : ''}`}
               title={busyOn ? `Assign ${name} (already on ${busyOn})` : `Assign ${name}`}
             >
@@ -251,17 +259,18 @@ function MatchCard({ match, signups, busyElsewhere, onAssign, onUnassign }: {
   onUnassign: UnassignFn
 }) {
   const pw = match.productionWorkflow || {} as NonNullable<Match['productionWorkflow']>
-  const totalSignups = signups.observers.length + signups.producers.length + signups.casters.length
-  const isFullyCovered = pw.coverageStatus === 'full'
+  const totalSignups = new Set(assignedIds([...signups.observers, ...signups.producers, ...signups.casters.map(c => c.user)])).size
+  const coverage = computeCoverageStatus(pw)
+  const isFullyCovered = coverage === 'full'
 
   return (
     <div className={`assignment-v2__match ${isFullyCovered ? 'assignment-v2__match--covered' : ''}`}>
       <div className="assignment-v2__match-header">
         <span className="assignment-v2__match-title">{match.title}</span>
         {match.region && <span className="assignment-v2__match-region">{match.region}</span>}
-        <span className={`assignment-v2__coverage assignment-v2__coverage--${pw.coverageStatus || 'none'}`}>
-          {pw.coverageStatus === 'full' ? <CheckCircle size={10} /> : pw.coverageStatus === 'partial' ? <AlertTriangle size={10} /> : <XCircle size={10} />}
-          {pw.coverageStatus || 'none'}
+        <span className={`assignment-v2__coverage assignment-v2__coverage--${coverage}`}>
+          {coverage === 'full' ? <CheckCircle size={10} /> : coverage === 'partial' ? <AlertTriangle size={10} /> : <XCircle size={10} />}
+          {coverage}
         </span>
         {totalSignups > 0 && (
           <span className={`assignment-v2__signup-count assignment-v2__signup-count--${totalSignups >= 4 ? 'full' : 'partial'}`}>
@@ -371,27 +380,9 @@ function TimeSlotGroup({ group, defaultOpen, onAssign, onUnassign }: {
 // ─── Main AssignmentView ───
 
 export function AssignmentView() {
-  const [matches, setMatches] = useState<Match[]>([])
-  const [loading, setLoading] = useState(true)
-
-  useEffect(() => { fetchMatches() }, [])
-
-  const fetchMatches = async () => {
-    try {
-      setLoading(true)
-      const today = new Date()
-      today.setHours(0, 0, 0, 0)
-      const query = `/api/matches?where[date][greater_than_equal]=${today.toISOString()}&where[productionWorkflow.isArchived][not_equals]=true&where[status][not_equals]=complete&sort=date&limit=100&depth=2`
-      const response = await fetch(query)
-      const data = await response.json()
-      setMatches(data.docs || [])
-    } catch (error) {
-      console.error('Error fetching matches:', error)
-      toast.error('Error fetching matches')
-    } finally {
-      setLoading(false)
-    }
-  }
+  const { matches, setMatches, loading, loadError, fetchMatches } = useProductionMatches<Match>()
+  const { week, weeks, setWeek, visible } = useProductionWeek(matches)
+  const timeFor = (id: number) => matches.find(m => m.id === id)?.date
 
   /**
    * One role change on one match. The server reads the match fresh and changes only that role's
@@ -408,10 +399,11 @@ export function AssignmentView() {
       const response = await fetch('/api/production/assignment', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action, matchId, role, userId, style }),
+        body: JSON.stringify({ action, matchId, role, userId, style, slotTime: timeFor(matchId) }),
       })
       const data = await response.json().catch(() => ({}))
       if (!response.ok) {
+        if (response.status === 409) await fetchMatches()
         toast.error(data.message || (action === 'assign' ? 'Failed to assign staff' : 'Failed to unassign'))
         return
       }
@@ -429,10 +421,11 @@ export function AssignmentView() {
       const response = await fetch('/api/production/assignment', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...body, matchId }),
+        body: JSON.stringify({ ...body, matchId, slotTime: timeFor(matchId) }),
       })
       const data = await response.json().catch(() => ({}))
       if (!response.ok) {
+        if (response.status === 409) await fetchMatches()
         toast.error(data.message || 'Failed to update name-only staff')
         return false
       }
@@ -455,13 +448,14 @@ export function AssignmentView() {
   const unassignStaff: UnassignFn = (matchId, role, userId) =>
     changeAssignment('unassign', matchId, role, userId)
 
+  if (loadError) return <ErrorState message="Could not load upcoming matches." onRetry={fetchMatches} />
   if (loading) {
     return <div className="production-dashboard__loading">Loading matches...</div>
   }
 
   // Group matches by time
   const matchGroupsMap = new Map<string, Match[]>()
-  matches.forEach(match => {
+  visible.forEach(match => {
     const dt = new Date(match.date).toISOString()
     if (!matchGroupsMap.has(dt)) matchGroupsMap.set(dt, [])
     matchGroupsMap.get(dt)!.push(match)
@@ -479,23 +473,9 @@ export function AssignmentView() {
     .sort((a, b) => new Date(a.dateTime).getTime() - new Date(b.dateTime).getTime())
 
   // Categorize
-  const isSlotFullyBooked = (g: MatchGroup) => {
-    // Keys are person ids, or the typed name for name-only staff.
-    const counted = { obs: new Set<number | string>(), prod: new Set<number | string>(), cast: new Set<number | string>() }
-    g.matches.forEach(m => {
-      const pw = m.productionWorkflow
-      if (!pw) return
-      assignedIds(pw.assignedObservers).forEach(id => counted.obs.add(id))
-      assignedIds(pw.assignedProducers).forEach(id => counted.prod.add(id))
-      assignedIds(pw.assignedDirectors).forEach(id => counted.prod.add(id))
-      pw.assignedCasters?.forEach(c => { const id = getUserId(c.user); if (id) counted.cast.add(id) })
-      pw.placeholderStaff?.forEach(p => {
-        const set = p.role === 'observer' ? counted.obs : p.role === 'caster' ? counted.cast : counted.prod
-        set.add(`name:${p.name.toLowerCase()}`)
-      })
-    })
-    return counted.obs.size >= 1 && counted.prod.size >= 1 && counted.cast.size >= 2
-  }
+  // Volunteers are shared by time, but every broadcast needs its own crew.
+  const isSlotFullyBooked = (group: MatchGroup) =>
+    group.matches.every(m => computeCoverageStatus(m.productionWorkflow || {}) === 'full')
 
   const groupHasSignup = (g: MatchGroup) =>
     g.matches.some(m => {
@@ -517,6 +497,8 @@ export function AssignmentView() {
           <Globe size={12} /> Times shown in {Intl.DateTimeFormat().resolvedOptions().timeZone}
         </div>
       </div>
+
+      <ProductionWeekFilter week={week} weeks={weeks} setWeek={setWeek} />
 
       {matches.length === 0 ? (
         <div className="staff-signups-v2__empty">No upcoming matches found.</div>

@@ -12,8 +12,8 @@ export function MatchSummary({
   lobbyNumber, mapName, durationSec, team1Score, team2Score, result, standout,
 }: {
   lobbyNumber: number; mapName: string; durationSec: number
-  team1Score: number; team2Score: number
-  result: 'team1' | 'team2' | 'draw'
+  team1Score: number | null; team2Score: number | null
+  result: 'team1' | 'team2' | 'draw' | null
   standout: { name: string; eliminations: number } | null
 }) {
   const t1Win = result === 'team1'
@@ -69,7 +69,7 @@ export function MatchSummary({
             className="scrim-detail__summary-value"
             style={{ color: t1Win ? GREEN : TEXT_PRIMARY, textShadow: t1Win ? `0 0 16px ${GREEN}44` : undefined }}
           >
-            {team1Score}
+            {team1Score ?? '—'}
           </div>
         </div>
 
@@ -98,7 +98,7 @@ export function MatchSummary({
             className="scrim-detail__summary-value"
             style={{ color: t2Win ? GREEN : TEXT_PRIMARY, textShadow: t2Win ? `0 0 16px ${GREEN}44` : undefined }}
           >
-            {team2Score}
+            {team2Score ?? '—'}
           </div>
         </div>
       </div>

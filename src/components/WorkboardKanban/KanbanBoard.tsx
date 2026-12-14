@@ -10,6 +10,7 @@ import { TaskModal } from './TaskModal'
 import type { Task } from '@/payload-types'
 import { compareTasksByDueDate } from '@/utilities/taskDueDate'
 import { useAuth } from '@payloadcms/ui'
+import { fetchAllDocs } from '@/admin-kit/fetchAll'
 import { useUrlParamState } from '@/admin-kit'
 import { DEPT_NAMES, REQUEST_MATRIX, PRIORITY_FILTER_OPTIONS, priorityFilterMatches } from './constants'
 
@@ -58,75 +59,51 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({ department, title }) =
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const deepLinkTaskId = searchParams?.get('task') ?? null
-  const [deepLinkHandled, setDeepLinkHandled] = useState(false)
+  const [deepLinkHandled, setDeepLinkHandled] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState(false)
+  const [draftSource, setDraftSource] = useState<Task | null>(null)
+  const pending = React.useRef<AbortController | null>(null)
 
-  const fetchTasks = useCallback(async () => {
-    try {
-      // Use bracket notation for query
-      const queryParams = new URLSearchParams({
-        'where[department][equals]': department,
-        'limit': '200',
-        'sort': 'priority',
-        'depth': '1',
+  const refresh = useCallback(async () => {
+    pending.current?.abort()
+    const controller = new AbortController()
+    pending.current = controller
+    const { signal } = controller
+    const read = (filters: Record<string, string>) =>
+      fetchAllDocs<Task>(`${serverURL}/api/tasks?${new URLSearchParams({ depth: '1', ...filters })}`, {
+        pageSize: 100, init: { signal },
       })
-
-      const res = await fetch(
-        `${serverURL}/api/tasks?${queryParams.toString()}`,
-        { credentials: 'include' }
-      )
-
-      if (res.ok) {
-        const data = await res.json()
-        setTasks(data.docs || [])
-      }
-    } catch (err) {
-      console.error('Failed to fetch tasks:', err)
-      toast.error('Failed to load tasks')
+    try {
+      const [owned, outgoing] = await Promise.all([
+        read({ 'where[department][equals]': department, sort: 'id' }),
+        read({ 'where[requestedByDepartment][equals]': department, 'where[isRequest][equals]': 'true', sort: '-id' }),
+      ])
+      if (signal.aborted) return
+      setTasks(owned)
+      setOutgoingRequests(outgoing)
+      setLoadError(false)
+    } catch {
+      if (!signal.aborted) setLoadError(true)
     } finally {
-      setLoading(false)
-    }
-  }, [department, serverURL])
-
-  // Fetch requests made by this department to others (exclude archived)
-  const fetchOutgoingRequests = useCallback(async () => {
-    try {
-      const queryParams = new URLSearchParams({
-        'where[requestedByDepartment][equals]': department,
-        'where[isRequest][equals]': 'true',
-        'where[archived][not_equals]': 'true',
-        'limit': '50',
-        'sort': '-createdAt',
-        'depth': '1',
-      })
-
-      const res = await fetch(
-        `${serverURL}/api/tasks?${queryParams.toString()}`,
-        { credentials: 'include' }
-      )
-
-      if (res.ok) {
-        const data = await res.json()
-        setOutgoingRequests(data.docs || [])
-      }
-    } catch (err) {
-      console.error('Failed to fetch outgoing requests:', err)
+      if (!signal.aborted) setLoading(false)
     }
   }, [department, serverURL])
 
   useEffect(() => {
-    fetchTasks()
-    fetchOutgoingRequests()
+    void refresh()
 
     // Auto-refresh every 30 seconds, but not while the tab is hidden or a task is being edited
     // (a refetch under an open modal used to overwrite optimistic drags mid-edit).
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return
       if (isModalOpenRef.current) return
-      fetchTasks()
-      fetchOutgoingRequests()
+      void refresh()
     }, 30000)
-    return () => clearInterval(interval)
-  }, [fetchTasks, fetchOutgoingRequests])
+    return () => {
+      clearInterval(interval)
+      pending.current?.abort()
+    }
+  }, [refresh])
 
   const isModalOpenRef = React.useRef(false)
   useEffect(() => {
@@ -157,15 +134,20 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({ department, title }) =
   }
 
   useEffect(() => {
-    if (deepLinkHandled || !deepLinkTaskId || loading) return
+    if (!deepLinkTaskId) {
+      setDeepLinkHandled(null)
+      return
+    }
+    if (deepLinkHandled === deepLinkTaskId || loading || loadError) return
     const match = tasks.find((t) => String(t.id) === deepLinkTaskId)
-    setDeepLinkHandled(true)
+      ?? outgoingRequests.find((t) => String(t.id) === deepLinkTaskId)
+    setDeepLinkHandled(deepLinkTaskId)
     if (match) {
       handleTaskClick(match)
     } else {
       toast.error('That task is not on this board (it may be archived or belong to another department).')
     }
-  }, [deepLinkHandled, deepLinkTaskId, loading, tasks]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [deepLinkHandled, deepLinkTaskId, loading, loadError, tasks, outgoingRequests]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const clearDeepLink = () => {
     if (!deepLinkTaskId) return
@@ -189,6 +171,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({ department, title }) =
 
   const handleCloseModal = () => {
     clearDeepLink()
+    setDraftSource(null)
     setIsModalOpen(false)
     setRequestTarget(null)
   }
@@ -197,6 +180,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({ department, title }) =
   const canRequestFrom = REQUEST_MATRIX[department] || []
 
   const handleDrop = async (taskId: number, newStatus: string) => {
+    pending.current?.abort()
     // Optimistic update
     setTasks((prev) =>
       prev.map((t) => (t.id === taskId ? { ...t, status: newStatus as any } : t))
@@ -217,7 +201,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({ department, title }) =
       toast.success('Status updated!')
     } catch (err) {
       toast.error('Failed to update task')
-      fetchTasks() // Revert on error
+      void refresh() // Revert on error
     }
   }
 
@@ -251,7 +235,6 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({ department, title }) =
     tasks.forEach((task) => {
       if (task.archived) counts.archived++
       if (!passesFilters(task)) return
-      if (task.archived) return
       if (task.status && counts[task.status as keyof typeof counts] !== undefined) {
         counts[task.status as keyof typeof counts]++
       }
@@ -261,6 +244,10 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({ department, title }) =
   }
 
   const counts = getTaskCounts()
+  const visibleRequests = outgoingRequests.filter(t => filter.showArchived || !t.archived)
+  const draft = React.useMemo(() => draftSource ? {
+    title: draftSource.title, attachments: draftSource.attachments,
+  } : undefined, [draftSource])
 
   if (loading) {
     return (
@@ -324,7 +311,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({ department, title }) =
             Show archived ({counts.archived})
           </label>
 
-          <button onClick={fetchTasks} className="workboard__btn workboard__btn--refresh">
+          <button onClick={refresh} className="workboard__btn workboard__btn--refresh">
             <RefreshCw size={12} /> Refresh
           </button>
 
@@ -366,30 +353,39 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({ department, title }) =
         </div>
       </div>
 
+      {loadError && <p role="alert">Could not refresh tasks and requests. Use Refresh to try again.</p>}
       {/* Outgoing Requests Toggle */}
-      {outgoingRequests.length > 0 && (
+      {visibleRequests.length > 0 && (
         <div className="workboard__outgoing-header">
           <button
             type="button"
             className="workboard__outgoing-toggle"
             onClick={() => setShowOutgoing(!showOutgoing)}
           >
-            {showOutgoing ? <ChevronDown size={12} /> : <ChevronRight size={12} />} <ArrowUpRight size={12} /> Outgoing Requests ({outgoingRequests.length})
+            {showOutgoing ? <ChevronDown size={12} /> : <ChevronRight size={12} />} <ArrowUpRight size={12} /> Outgoing Requests ({visibleRequests.length})
           </button>
         </div>
       )}
 
       {/* Outgoing Requests List */}
-      {showOutgoing && outgoingRequests.length > 0 && (
+      {showOutgoing && visibleRequests.length > 0 && (
         <div className="workboard__outgoing-list">
-          {outgoingRequests.map((req) => (
+          {visibleRequests.map((req) => (
             <div
               key={req.id}
               className="workboard__outgoing-item"
+              role="button"
+              tabIndex={0}
+              onKeyDown={e => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  handleTaskClick(req)
+                }
+              }}
               onClick={() => handleTaskClick(req)}
             >
               <div className="workboard__outgoing-info">
-                <span className="workboard__outgoing-title">{req.title}</span>
+                <span className="workboard__outgoing-title">{req.archived && 'Archived · '}{req.title}</span>
                 <span className="workboard__outgoing-dept">
                   → {DEPT_NAMES[req.department as string] || req.department}
                 </span>
@@ -429,10 +425,13 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({ department, title }) =
         department={requestTarget || department}
         isOpen={isModalOpen}
         onClose={handleCloseModal}
-        onSave={() => {
-          fetchTasks()
-          fetchOutgoingRequests()
-        }}
+        onSave={refresh}
+        initialValues={draft}
+        onPlanPost={department === 'social-media' && selectedTask?.requestedByDepartment === department && selectedTask.status === 'complete' ? () => {
+          clearDeepLink()
+          setDraftSource(selectedTask)
+          setSelectedTask(null)
+        } : undefined}
         isRequest={!!requestTarget}
         requestedByDepartment={requestTarget ? department : undefined}
       />

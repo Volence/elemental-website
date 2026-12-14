@@ -21,8 +21,14 @@ export async function fetchAllDocs<T = unknown>(
     const res = await fetch(`${url}${sep}limit=${pageSize}&page=${page}`, init)
     if (!res.ok) throw new Error(`Request failed (HTTP ${res.status})`)
     const data = (await res.json()) as { docs?: T[]; hasNextPage?: boolean }
-    out.push(...(data.docs ?? []))
-    if (!data.hasNextPage || out.length >= max) break
+    if (!Array.isArray(data.docs) || (data.hasNextPage && !data.docs.length)) {
+      throw new Error('Invalid list response')
+    }
+    if (out.length + data.docs.length > max || (data.hasNextPage && out.length + data.docs.length === max)) {
+      throw new Error(`More than ${max} records. Narrow the request to load the full list.`)
+    }
+    out.push(...data.docs)
+    if (!data.hasNextPage) break
     page += 1
   }
   return out

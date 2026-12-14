@@ -1,3 +1,4 @@
+import { withOrgPrefix } from '@/utilities/teamName'
 import type { Metadata } from 'next'
 import { divisionFromRating } from '@/utilities/divisions'
 import { mergeOpenGraph } from '@/utilities/mergeOpenGraph'
@@ -56,10 +57,10 @@ export async function generateMetadata({ params: paramsPromise }: Args): Promise
     
     return {
       title: `${team.name} - ${region} Overwatch Team${tierSuffix}`,
-      description: `ELMT ${team.name} is an Overwatch esports team in ${region}${tierDesc}. View roster, staff and match history.`,
+      description: `${withOrgPrefix(team.name)} is an Overwatch esports team in ${region}${tierDesc}. View roster, staff and match history.`,
       openGraph: mergeOpenGraph({
-        title: `ELMT ${team.name} - ${region} Overwatch Team`,
-        description: `ELMT ${team.name} is an Overwatch esports team in ${region}${tierDesc}. View roster, staff and match history.`,
+        title: `${withOrgPrefix(team.name)} - ${region} Overwatch Team`,
+        description: `${withOrgPrefix(team.name)} is an Overwatch esports team in ${region}${tierDesc}. View roster, staff and match history.`,
         images: team.logo ? [{ url: team.logo }] : undefined,
       }),
     }
@@ -96,7 +97,7 @@ export default async function TeamPage({ params: paramsPromise }: Args) {
   const teamJsonLd = {
     "@context": "https://schema.org",
     "@type": "SportsTeam",
-    "name": `ELMT ${team.name}`,
+    "name": withOrgPrefix(team.name),
     "sport": "Overwatch",
     "url": `https://elmt.gg/teams/${slug}`,
     "logo": team.logo || "https://elmt.gg/logos/org.png",

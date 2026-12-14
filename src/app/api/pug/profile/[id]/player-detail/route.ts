@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import prisma from '@/lib/prisma'
-import { getPlayerDetailByPerson } from '@/app/api/player-stats/route'
+import { getPlayerDetailByPerson } from '@/app/api/player-stats/detail'
 
 export async function GET(
   request: NextRequest,
@@ -25,5 +25,5 @@ export async function GET(
     return NextResponse.json({ error: 'No PUG stats for this player' }, { status: 404 })
   }
 
-  return getPlayerDetailByPerson(personId, range, pugMapDataIds)
+  return getPlayerDetailByPerson(personId, range, { scopeMapDataIds: pugMapDataIds })
 }

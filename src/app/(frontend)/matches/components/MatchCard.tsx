@@ -1,5 +1,6 @@
 'use client'
 
+import { withOrgPrefix } from '@/utilities/teamName'
 import React from 'react'
 import Link from 'next/link'
 import {
@@ -78,7 +79,7 @@ export function MatchCard({ match, showCountdown = true }: MatchCardProps) {
   // Calculate the actual match status based on date
   const displayStatus = getMatchStatus(
     match.date as string,
-    (match.status as 'scheduled' | 'cancelled') || 'scheduled',
+    match.status || 'scheduled',
   )
 
   // Get tier colors based on league or team rating
@@ -95,10 +96,10 @@ export function MatchCard({ match, showCountdown = true }: MatchCardProps) {
 
       if (teamName && opponentName !== 'TBD') {
         title = isDualInternalMatch 
-          ? `ELMT ${teamName} vs ELMT ${opponentName}`
-          : `ELMT ${teamName} vs ${opponentName}`
+          ? `${withOrgPrefix(teamName)} vs ${withOrgPrefix(opponentName)}`
+          : `${withOrgPrefix(teamName)} vs ${opponentName}`
       } else if (teamName) {
-        title = `ELMT ${teamName} vs TBD`
+        title = `${withOrgPrefix(teamName)} vs TBD`
       } else if (opponentName !== 'TBD') {
         title = `ELMT vs ${opponentName}`
       } else {
@@ -116,7 +117,7 @@ export function MatchCard({ match, showCountdown = true }: MatchCardProps) {
         if (vsIndex !== -1) {
           const afterVs = title.substring(vsIndex + 4).trim()
           if (afterVs === team2.name || afterVs.toLowerCase() === team2.name.toLowerCase()) {
-            title = title.substring(0, vsIndex + 4) + `ELMT ${team2.name}`
+            title = title.substring(0, vsIndex + 4) + withOrgPrefix(team2.name)
           }
         }
       }
@@ -555,7 +556,7 @@ export function MatchCard({ match, showCountdown = true }: MatchCardProps) {
                 sizes="64px"
               />
             </div>
-            <div className="text-sm font-bold text-primary">ELMT {team.name}</div>
+            <div className="text-sm font-bold text-primary">{withOrgPrefix(team.name)}</div>
           </div>
         ) : null}
 
@@ -671,8 +672,8 @@ export function MatchCard({ match, showCountdown = true }: MatchCardProps) {
 
         {/* Score Display (if completed) */}
         {displayStatus === 'completed' &&
-          match.score?.elmtScore !== undefined &&
-          match.score?.opponentScore !== undefined && (() => {
+          match.score?.elmtScore != null &&
+          match.score?.opponentScore != null && (() => {
             const eScore = match.score!.elmtScore ?? 0
             const oScore = match.score!.opponentScore ?? 0
             const isLegacyScore = (eScore === 1 && oScore === 0) || (eScore === 0 && oScore === 1)

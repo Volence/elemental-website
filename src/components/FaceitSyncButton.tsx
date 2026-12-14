@@ -1,11 +1,11 @@
 'use client'
 
-import React, { useEffect } from 'react'
+import React from 'react'
 import { Button, useFormFields, useDocumentInfo } from '@payloadcms/ui'
 import { useFaceitSync } from '@/hooks/useFaceitSync'
 import { CheckCircle, Loader2 } from 'lucide-react'
 
-export default function FaceitSyncButton({ value, ...props }: any) {
+export default function FaceitSyncButton() {
   // Get document ID from the document context (more reliable for saved documents)
   const { id: docId } = useDocumentInfo()
   
@@ -38,19 +38,9 @@ export default function FaceitSyncButton({ value, ...props }: any) {
     leagueId: leagueId as number | string | undefined,
   })
 
-  const handleSync = async () => {
-    await sync()
-    // Refresh page after 2 seconds on success
-    if (!error) {
-      setTimeout(() => {
-        window.location.reload()
-      }, 2000)
-    }
-  }
-  
   return (
     <div className="faceit-sync-button">
-      {leagueId && !leagueData && (
+      {leagueId && !error && !leagueData && (
         <div className="faceit-sync-button__status faceit-sync-button__status--loading">
           <Loader2 size={14} className="animate-spin faceit-sync-button__inline-icon" /> Loading league configuration...
         </div>
@@ -69,14 +59,14 @@ export default function FaceitSyncButton({ value, ...props }: any) {
       )}
       
       <Button
-        onClick={handleSync}
-        disabled={syncing || !leagueData}
+        onClick={sync}
+        disabled={syncing || !teamId || !leagueData || !faceitTeamId?.value}
         buttonStyle="primary"
       >
         {syncing ? 'Syncing...' : 'Sync from FaceIt Now'}
       </Button>
       
-      {lastSynced && !syncing && !message && (
+      {lastSynced && !syncing && (
         <div className="faceit-sync-button__last-synced">
           Last synced: {new Date(lastSynced).toLocaleString('en-US', {
             month: 'short',
@@ -90,22 +80,14 @@ export default function FaceitSyncButton({ value, ...props }: any) {
       )}
       
       {message && !syncing && (
-        <div className={`faceit-sync-button__status faceit-sync-button__status--${error ? 'error' : 'success'}`}>
+        <div role="status" className={`faceit-sync-button__status faceit-sync-button__status--${error ? 'error' : 'success'}`}>
           {message}
         </div>
       )}
       
       <div className="faceit-sync-button__description">
-        <p>This will:</p>
-        <ul>
-          <li>Fetch current standings from FaceIt for the selected league</li>
-          <li>Update or create match records with correct dates/times</li>
-          <li>Pull opponent names and FaceIt lobby room links</li>
-          <li>Update season data (rank, W-L record, points)</li>
-        </ul>
-        <p>
-          <strong>Note:</strong> Make sure you've selected a FaceIt League above and saved the team first.
-        </p>
+        <p>Save the team and league first. Sync updates standings, opponents, dates and lobby links.</p>
+        <p>When a scheduled match moves, production staff need to sign up again.</p>
       </div>
     </div>
   )

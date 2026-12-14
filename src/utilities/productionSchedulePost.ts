@@ -6,6 +6,8 @@
  * Two flavours: the staff post (internal channel, real pings) and the public
  * post (announcements, names only).
  */
+import { withOrgPrefix } from './teamName'
+export { withOrgPrefix } from './teamName'
 import type { Where } from 'payload'
 import { FACEIT_DIVISIONS, divisionFromRating } from './divisions'
 
@@ -52,6 +54,7 @@ export interface ScheduleMatch {
   team2External?: string | null
   productionWorkflow?: {
     includeInSchedule?: boolean | null
+    isArchived?: boolean | null
     coverageStatus?: string | null
     assignedObservers?: Array<SchedulePerson | number | null> | null
     assignedProducers?: Array<SchedulePerson | number | null> | null
@@ -150,44 +153,42 @@ export function opponentName(match: ScheduleMatch): string {
   return match.opponent || 'TBD'
 }
 
-/** "Bug" -> "ELMT Bug"; "ELMT Bug" stays as is. */
-export function withOrgPrefix(name: string): string {
-  return name.startsWith('ELMT ') ? name : `ELMT ${name}`
-}
-
 export function discordTimestamp(date: string): string {
   const unix = Math.floor(new Date(date).getTime() / 1000)
   return `<t:${unix}:F>`
 }
 
-/**
- * Which matches the posted schedule is built from: upcoming matches ticked for it, plus any
- * match already in this week's post. The second half keeps a played match in the post instead
- * of dropping it once its date passes or it is marked complete - only unticking or cancelling
- * a match takes it out. `keepIds` is empty when a fresh week's post is being made.
- */
-export function scheduleMatchesWhere(since: Date, keepIds: number[]): Where {
-  const upcoming: Where = {
-    and: [
-      { date: { greater_than_equal: since.toISOString() } },
-      { 'productionWorkflow.includeInSchedule': { equals: true } },
-      { 'productionWorkflow.isArchived': { not_equals: true } },
-      { status: { not_in: ['complete', 'cancelled'] } },
-    ],
+/** The builder and bot use the same Eastern date even on different sides of UTC midnight. */
+export function scheduleDayStart(now = new Date(), weekStart = false): Date {
+  const key = weekStart ? mondayKey(now) : localParts(now).dateKey
+  // At 05:00 UTC it is either midnight EST or 01:00 EDT, before any DST transition.
+  const five = new Date(key + 'T05:00:00Z')
+  return localParts(five).hhmm === '00:00' ? five : new Date(key + 'T04:00:00Z')
+}
+
+// Resolve midnight again on the following Monday. A DST week can have
+// 167 or 169 hours, so adding 168 hours to midnight is unsafe.
+export function nextBroadcastWeek(now: Date): Date {
+  const monday = new Date(mondayKey(now) + 'T12:00:00Z')
+  monday.setUTCDate(monday.getUTCDate() + 7)
+  return scheduleDayStart(monday)
+}
+
+/** Only a background edit can retain played matches, and only within the posted selection. */
+export function scheduleMatchesWhere(since: Date, matchIds?: number[], refreshing = false, before?: Date): Where {
+  const and: Where[] = [
+    { date: { greater_than_equal: since.toISOString() } },
+    { 'productionWorkflow.includeInSchedule': { equals: true } },
+    { 'productionWorkflow.coverageStatus': { in: ['partial', 'full'] } },
+  ]
+  if (before) and.push({ date: { less_than: before.toISOString() } })
+  if (matchIds) and.push({ id: { in: matchIds } })
+  if (refreshing) {
+    and.push({ status: { not_equals: 'cancelled' } })
+  } else {
+    and.push({ 'productionWorkflow.isArchived': { not_equals: true } }, { status: { not_in: ['complete', 'cancelled'] } })
   }
-  if (keepIds.length === 0) return upcoming
-  return {
-    or: [
-      upcoming,
-      {
-        and: [
-          { id: { in: keepIds } },
-          { 'productionWorkflow.includeInSchedule': { equals: true } },
-          { status: { not_equals: 'cancelled' } },
-        ],
-      },
-    ],
-  }
+  return { and }
 }
 
 function selectedMatches(matches: ScheduleMatch[]): ScheduleMatch[] {
@@ -355,6 +356,8 @@ export function schedulePostRelevantChange(
     (doc.faceitLobby ?? '') !== (previousDoc.faceitLobby ?? '') ||
     (doc.status ?? '') !== (previousDoc.status ?? '') ||
     (doc.league ?? '') !== (previousDoc.league ?? '') ||
+    !!doc.productionWorkflow?.isArchived !== !!previousDoc.productionWorkflow?.isArchived ||
+    doc.productionWorkflow?.coverageStatus !== previousDoc.productionWorkflow?.coverageStatus ||
     sideKey(doc) !== sideKey(previousDoc) ||
     assignmentKey(doc) !== assignmentKey(previousDoc)
   )
@@ -414,7 +417,7 @@ function localParts(date: Date): { dateKey: string; hhmm: string; weekday: numbe
 }
 
 /** The Monday (Eastern) of the week `date` falls in, as YYYY-MM-DD. */
-function mondayKey(date: Date): string {
+export function mondayKey(date: Date): string {
   const { dateKey, weekday } = localParts(date)
   const monday = new Date(`${dateKey}T00:00:00Z`)
   monday.setUTCDate(monday.getUTCDate() - ((weekday + 6) % 7))

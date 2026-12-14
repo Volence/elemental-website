@@ -30,6 +30,7 @@ export const ApplyTemplateModal: React.FC<ApplyTemplateModalProps> = ({
   const confirmDialog = useConfirm()
   const alertDialog = useAlert()
   const [editedCategoryName, setEditedCategoryName] = useState(categoryName)
+  const [error, setError] = useState('')
   const [editedChannels, setEditedChannels] = useState<TemplateChannel[]>([])
   const [isApplying, setIsApplying] = useState(false)
   const [isPrivateCategory, setIsPrivateCategory] = useState(isPrivate)
@@ -37,14 +38,15 @@ export const ApplyTemplateModal: React.FC<ApplyTemplateModalProps> = ({
   useEffect(() => {
     if (template) {
       const templateData = template.templateData || template
+      setError('')
       setEditedChannels(templateData.channels || [])
       // Use the saved category name from template as default
       // This allows users to set "T." as default and just add the team name
       const savedCategoryName = templateData.category?.name || template.sourceCategory || ''
-      setEditedCategoryName(savedCategoryName)
+      setEditedCategoryName(categoryName.trim() || savedCategoryName)
       setIsPrivateCategory(isPrivate)
     }
-  }, [template, isPrivate])
+  }, [template, isPrivate, categoryName])
 
   const handleChannelNameChange = (index: number, newName: string) => {
     const updatedChannels = [...editedChannels]
@@ -70,6 +72,7 @@ export const ApplyTemplateModal: React.FC<ApplyTemplateModalProps> = ({
       }
     }
 
+    setError('')
     setIsApplying(true)
     try {
       await onApply({
@@ -77,7 +80,8 @@ export const ApplyTemplateModal: React.FC<ApplyTemplateModalProps> = ({
         channels: editedChannels,
         isPrivate: isPrivateCategory
       })
-      onClose()
+    } catch (err) {
+      setError((err as Error).message)
     } finally {
       setIsApplying(false)
     }
@@ -106,18 +110,18 @@ export const ApplyTemplateModal: React.FC<ApplyTemplateModalProps> = ({
   return (
     <Modal
       isOpen={isOpen}
-      onClose={onClose}
+      onClose={() => { if (!isApplying) onClose() }}
       title={`Customize: ${template.name}`}
       size="medium"
       footer={
         <>
-          <button className="modal-button modal-button-secondary" onClick={onClose}>
+          <button className="modal-button modal-button-secondary" onClick={onClose} disabled={isApplying}>
             Cancel
           </button>
           <button 
             className="modal-button modal-button-primary" 
             onClick={handleApply}
-            disabled={isApplying || !editedCategoryName.trim()}
+            disabled={isApplying || !editedCategoryName.trim() || editedChannels.some(c => !c.name.trim())}
           >
             {isApplying ? 'Creating...' : 'Create Category'}
           </button>
@@ -125,19 +129,20 @@ export const ApplyTemplateModal: React.FC<ApplyTemplateModalProps> = ({
       }
     >
       <div className="apply-template-form">
+        {error && <p role="alert">{error}</p>}
         <div className="form-section">
           <label className="form-label">
             Category Name *
           </label>
           <input
-            type="text"
+            type="text" maxLength={100}
             className="form-input"
             value={editedCategoryName}
             onChange={(e) => setEditedCategoryName(e.target.value)}
             placeholder="e.g., ELMT Garden, Staff HQ"
             autoFocus
           />
-          <p className="form-help">This will be the name of the Discord category</p>
+          <p className="form-help">Channels inherit category roles. Individual member and channel overrides are excluded.</p>
         </div>
 
         <div className="form-section privacy-toggle">
@@ -171,7 +176,7 @@ export const ApplyTemplateModal: React.FC<ApplyTemplateModalProps> = ({
                     <span className="channel-type-label">{getChannelTypeName(channel.type)}</span>
                   </div>
                   <input
-                    type="text"
+                    type="text" maxLength={100}
                     className="channel-name-input"
                     value={channel.name}
                     onChange={(e) => handleChannelNameChange(index, e.target.value)}

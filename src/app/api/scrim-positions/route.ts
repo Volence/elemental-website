@@ -1,3 +1,6 @@
+import { mayViewMap } from '@/access/scrimMap'
+import { Prisma } from '../../../../generated/prisma/client'
+import { finalStats } from '@/lib/scrim-parser/final-stats'
 import { NextRequest, NextResponse } from 'next/server'
 import prisma from '@/lib/prisma'
 import { getUserScope } from '@/access/scrimScope'
@@ -26,9 +29,12 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'mapId is required' }, { status: 400 })
   }
 
-  const mapId = parseInt(mapIdStr)
-  if (isNaN(mapId)) {
+  const mapId = Number(mapIdStr)
+  if (!/^[1-9]\d*$/.test(mapIdStr) || mapId > 2147483647) {
     return NextResponse.json({ error: 'mapId must be a number' }, { status: 400 })
+  }
+  if (!await mayViewMap(scope, mapId)) {
+    return NextResponse.json({ error: 'This map is outside your scrim access.' }, { status: 403 })
   }
 
   // Fetch all data in parallel
@@ -129,26 +135,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Map not found' }, { status: 404 })
   }
 
-  const playerStatRows = await prisma.scrimPlayerStat.findMany({
-    where: { mapDataId: mapId },
-    select: {
-      player_name: true,
-      player_team: true,
-      player_hero: true,
-      eliminations: true,
-      final_blows: true,
-      deaths: true,
-      hero_damage_dealt: true,
-      all_damage_dealt: true,
-      barrier_damage_dealt: true,
-      healing_dealt: true,
-      healing_received: true,
-      self_healing: true,
-      damage_taken: true,
-      damage_blocked: true,
-      objective_kills: true,
-    },
-  })
+  const playerStatRows = await finalStats(Prisma.sql`ps."mapDataId" = ${mapId}`)
 
   // Check if we have position data
   const hasPositions = positions.length > 0

@@ -21,7 +21,7 @@ Time blocks are set on your team's settings in the admin panel under **Schedule 
 - **Start Time** - 24-hour format (e.g., "18:00")
 - **End Time** - 24-hour format (e.g., "20:00")
 
-Changes to schedule blocks automatically sync to active calendars the next time anyone loads the schedule page.
+New calendars use your current team blocks. Empty weeks can sync when a signed-in visitor opens the schedule. Weeks with responses or a saved lineup keep their existing blocks so votes stay attached to the right times.
 
 You can also set:
 - **Schedule Timezone** - What timezone the time blocks are displayed in
@@ -42,7 +42,7 @@ The matrix below the voting grid is your main planning tool. Each row shows a pl
 - Green/yellow/gray cells for each day and time block
 - Absent days shown with strikethrough
 
-The bottom row shows total available counts per slot. Use the filter buttons to focus on specific time blocks.
+Each time heading counts available and maybe votes together, excluding absences. Use the filters to focus on one block. Open **Player notes** to review timing constraints. Assigning a role does not count as a player response.
 
 ## Build Tab
 
@@ -106,7 +106,7 @@ Each time block column has a colored dot in the header:
 
 ### Saving and Publishing
 
-- **Save** - Saves the current lineup state. You can save as often as you want.
+- **Save** records the lineup. If a player responds or changes roles while you edit, review Availability and save again. If another editor has saved the lineup, copy any changes you want to keep before reloading.
 - **Post to Discord** - Publishes the finalized schedule to your team's configured Discord channel. This formats the lineup, scrim details, and times into a clean Discord message.
 - **Send Reminder** - On blocks with scrims set up, you can send a scrim reminder to Discord with lineup and opponent details.
 
@@ -119,14 +119,14 @@ Same as the player view. You can see all team absences at a glance in the absenc
 These commands work in your team's Discord threads:
 
 - `/availability` - Posts a link to the schedule page's Availability tab
-- `/schedulepoll` - Posts a link to the Build tab
+- `/schedulepoll` - Shares the availability link in the team’s availability thread
 - `/matches` - Shows today's scheduled matches across all teams
 
 ## Weekly Workflow
 
 Here's a typical weekly flow:
 
-1. **Friday**: Next week's calendar is auto-created. Share the `/availability` link in Discord.
+1. **Release day** opens next week’s calendar. Friday is the default. Use `/availability` to share the link again if needed.
 2. **Over the weekend**: Players submit availability.
 3. **Sunday/Monday**: Check the Availability tab for the changes banner. Open the Build tab.
 4. **Build lineups**: Click Suggest for auto-fill, then adjust manually. Set up scrims in the opponent row.

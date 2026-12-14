@@ -11,7 +11,7 @@ export async function POST(request: NextRequest) {
   if (adminCheck) return adminCheck
 
   try {
-    const { id, type, serverId } = await request.json()
+    const { id, type, serverId, childIds } = await request.json()
 
     if (!id || !type) {
       return NextResponse.json({ error: 'ID and type are required' }, { status: 400 })
@@ -34,15 +34,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Guild not found' }, { status: 404 })
     }
 
-    // Fetch channel/category from Discord API instead of cache
-    let channel
-    try {
-      channel = await guild.channels.fetch(id)
-    } catch (fetchError) {
-      console.error('Failed to fetch channel:', fetchError)
-      return NextResponse.json({ error: 'Channel/Category not found' }, { status: 404 })
-    }
-
+    const channels = await guild.channels.fetch()
+    const channel = channels.get(id)
     if (!channel) {
       return NextResponse.json({ error: 'Channel/Category not found' }, { status: 404 })
     }
@@ -52,35 +45,31 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Not a category' }, { status: 400 })
       }
 
-      // Discord doesn't auto-delete children when deleting a category
-      // Find all channels that belong to this category and delete them first
-      const childChannels = guild.channels.cache.filter(
-        ch => ch.parentId === id && ch.id !== id
-      )
-
-
-      // Delete child channels with rate limit protection
-      for (const [, childChannel] of childChannels) {
-        try {
-          await childChannel.delete(`Deleting category "${channel.name}" and its contents`)
-          // Small delay to avoid rate limiting
-          await new Promise(resolve => setTimeout(resolve, 300))
-        } catch (childError) {
-          console.error(`Failed to delete child channel ${childChannel.name}:`, childError)
-          // Continue with other channels
-        }
+      const children = [...channels.values()].filter(ch => ch?.parentId === id)
+      if (!Array.isArray(childIds) || childIds.length !== children.length ||
+          children.some(child => !child || !childIds.includes(child.id))) {
+        return NextResponse.json({ error: 'Category contents changed. Review the refreshed list before deleting.' }, { status: 409 })
       }
 
-      // Now delete the category itself
-      await channel.delete()
-      return NextResponse.json({ 
-        success: true, 
-        deletedChannels: childChannels.size 
-      })
+      let deletedChannels = 0
+      try {
+        for (const child of children) {
+          if (!child) continue
+          await child.delete(`Deleting category "${channel.name}" and its contents`)
+          deletedChannels++
+        }
+        await channel.delete()
+      } catch (err) {
+        return NextResponse.json({
+          error: `Deleted ${deletedChannels} of ${children.length} channels. Category deletion incomplete. ${(err as Error).message}`,
+          deletedChannels,
+        }, { status: 502 })
+      }
+      return NextResponse.json({ success: true, deletedChannels })
     }
 
     // For regular channels, just delete
-    if (type === 'channel') {
+    if (type === 'channel' && channel.type !== ChannelType.GuildCategory) {
       await channel.delete()
       return NextResponse.json({ success: true })
     }

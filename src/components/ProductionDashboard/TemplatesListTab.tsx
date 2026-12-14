@@ -1,5 +1,6 @@
 'use client'
 
+import Link from 'next/link'
 import React, { useEffect, useState, useCallback } from 'react'
 import { ExternalLink, Plus, Search, CheckCircle2, XCircle } from 'lucide-react'
 
@@ -16,7 +17,7 @@ interface Template {
   }>
 }
 
-export function TemplatesListTab() {
+export function TemplatesListTab({ canCreate }: { canCreate: boolean }) {
   const [templates, setTemplates] = useState<Template[]>([])
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
@@ -85,20 +86,20 @@ export function TemplatesListTab() {
 
         <div className="collection-list-tab__actions">
           <span className="collection-list-tab__count">{templates.length} templates</span>
-          <a
+          {canCreate && <Link
             href="/admin/collections/tournament-templates/create"
             className="collection-list-tab__btn collection-list-tab__btn--primary"
           >
             <Plus size={14} />
             <span>New Template</span>
-          </a>
-          <a
+          </Link>}
+          <Link
             href="/admin/collections/tournament-templates"
             className="collection-list-tab__btn"
           >
             <ExternalLink size={14} />
             <span>Full View</span>
-          </a>
+          </Link>
         </div>
       </div>
 
@@ -128,9 +129,9 @@ export function TemplatesListTab() {
               templates.map((template) => (
                 <tr key={template.id} className="collection-list-tab__row">
                   <td className="collection-list-tab__title">
-                    <a href={`/admin/collections/tournament-templates/${template.id}`}>
+                    <Link href={`/admin/collections/tournament-templates/${template.id}`}>
                       {template.name || `Template #${template.id}`}
-                    </a>
+                    </Link>
                   </td>
                   <td>
                     {template.isActive ? (
@@ -143,12 +144,12 @@ export function TemplatesListTab() {
                   <td>{getTotalMatchesPerWeek(template.scheduleRules)}</td>
                   <td>{formatDate(template.updatedAt)}</td>
                   <td>
-                    <a
+                    <Link
                       href={`/admin/collections/tournament-templates/${template.id}`}
                       className="collection-list-tab__edit-link"
                     >
-                      Edit
-                    </a>
+                      {canCreate ? 'Edit' : 'View'}
+                    </Link>
                   </td>
                 </tr>
               ))

@@ -1,5 +1,6 @@
 'use client'
 
+import Link from 'next/link'
 import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react'
 import {
   Upload,
@@ -19,17 +20,9 @@ import { useAlert, useConfirm } from '@/components/ConfirmDialog'
 type UploadState = 'idle' | 'uploading' | 'success' | 'error'
 
 interface UploadResult {
-  message: string
-  scrims?: Array<{
-    scrimId: number
-    name: string
-    mapsProcessed: number
-    mapNames: string[]
-  }>
-  scrimId: number
-  name: string
-  mapsProcessed: number
-  mapNames: string[]
+  message?: string
+  scrim?: { id: number; name: string }
+  totalMaps?: number
   error?: string
 }
 
@@ -53,6 +46,42 @@ interface PreviewData {
 
 type Step = 'form' | 'mapping'
 
+const selected = (mappings: Record<string, string>) => Object.fromEntries(Object.entries(mappings).filter(([, id]) => id))
+
+const EMPTY_ROSTER: PersonOption[] = []
+
+function useRoster(teamId: string) {
+  const [loaded, setLoaded] = useState<{ team: string; people: PersonOption[] } | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [version, setVersion] = useState(0)
+  useEffect(() => {
+    setLoaded(null)
+    setFailed(false)
+    if (!teamId) return
+    const controller = new AbortController()
+    const { signal } = controller
+    fetch(`/api/people-by-team?teamId=${teamId}`, { signal })
+      .then(async res => {
+        if (!res.ok) throw new Error()
+        const data = await res.json()
+        if (!signal.aborted) setLoaded({ team: teamId, people: data.people })
+      })
+      .catch(() => { if (!signal.aborted) setFailed(true) })
+    return () => controller.abort()
+  }, [teamId, version])
+  const people = loaded?.team === teamId ? loaded.people : EMPTY_ROSTER
+  return { people, failed, retry: () => setVersion(v => v + 1) }
+}
+
+function matchRoster(names: string[], people: PersonOption[]) {
+  const matches: Record<string, string> = {}
+  for (const name of names) {
+    const candidates = people.filter(p => p.gameAliases.some(alias => alias.toLowerCase() === name.toLowerCase()))
+    if (candidates.length === 1) matches[name] = String(candidates[0].id)
+  }
+  return matches
+}
+
 /**
  * Admin view for uploading ScrimTime log files.
  * Two-step flow:
@@ -60,11 +89,11 @@ type Step = 'form' | 'mapping'
  *   Step 2: Preview parsed data & map player names to People
  */
 export default function ScrimUploadView({
-  allowOrgUpload = true,
+  allowExternal = false,
   forceExternal = false,
 }: {
-  /** Manager roles can upload for org teams */
-  allowOrgUpload?: boolean
+  /** Only people with external upload access may switch modes */
+  allowExternal?: boolean
   /** Flag-only coaches may ONLY upload external-team scrims */
   forceExternal?: boolean
 } = {}) {
@@ -87,7 +116,6 @@ export default function ScrimUploadView({
   const [preview, setPreview] = useState<PreviewData | null>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
   const [ourTeam, setOurTeam] = useState<string>('')
-  const [people, setPeople] = useState<PersonOption[]>([])
   const [playerMappings, setPlayerMappings] = useState<Record<string, string>>({}) // playerName → personId
   const [mappingDropdownOpen, setMappingDropdownOpen] = useState<string | null>(null)
 
@@ -95,7 +123,7 @@ export default function ScrimUploadView({
   const [mappingSearch, setMappingSearch] = useState<string>('')
   const [searchResults, setSearchResults] = useState<PersonOption[]>([])
   const [searchLoading, setSearchLoading] = useState(false)
-  const searchDebounce = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [searchFailed, setSearchFailed] = useState(false)
   const [extraPeople, setExtraPeople] = useState<PersonOption[]>([]) // cache for search-selected people not on roster
 
   // ── Dual team (internal scrims) ──
@@ -105,7 +133,10 @@ export default function ScrimUploadView({
   const [teamId2, setTeamId2] = useState<string>('')
   const [teamId2DropdownOpen, setTeamId2DropdownOpen] = useState(false)
   const [teamSearch2, setTeamSearch2] = useState('')
-  const [people2, setPeople2] = useState<PersonOption[]>([])
+  const roster = useRoster(externalMode ? '' : teamId)
+  const otherRoster = useRoster(dualTeam && !externalMode ? teamId2 : '')
+  const people = roster.people
+  const people2 = otherRoster.people
   const [playerMappings2, setPlayerMappings2] = useState<Record<string, string>>({})
   const [mappingDropdownOpen2, setMappingDropdownOpen2] = useState<string | null>(null)
   const [mappingSearch2, setMappingSearch2] = useState<string>('')
@@ -148,100 +179,68 @@ export default function ScrimUploadView({
     return preview.players[ourTeam] || []
   }, [preview, ourTeam])
 
-  // Fetch teams on mount
+  const [teamsFailed, setTeamsFailed] = useState(false)
+  const [retryTeams, setRetryTeams] = useState(0)
   useEffect(() => {
-    fetch('/api/team-list')
-      .then((res) => res.json())
-      .then((data) => {
-        setTeams(data.teams || [])
-        setTeamsLoading(false)
-      })
-      .catch(() => setTeamsLoading(false))
-  }, [])
-
-  // Fetch people when team changes (for auto-resolved initial matches)
-  useEffect(() => {
-    if (!teamId) {
-      setPeople([])
-      return
-    }
-    fetch(`/api/people-by-team?teamId=${teamId}`)
-      .then((res) => res.json())
-      .then((data) => setPeople(data.people || []))
-      .catch(() => setPeople([]))
-  }, [teamId])
-
-  // Fetch people for team 2 when it changes
-  useEffect(() => {
-    if (!teamId2) {
-      setPeople2([])
-      return
-    }
-    fetch(`/api/people-by-team?teamId=${teamId2}`)
-      .then((res) => res.json())
-      .then((data) => setPeople2(data.people || []))
-      .catch(() => setPeople2([]))
-  }, [teamId2])
-
-  // Search people globally (across all People) when typing in mapping dropdown
-  const handleMappingSearch = useCallback((q: string) => {
-    setMappingSearch(q)
-    if (searchDebounce.current) clearTimeout(searchDebounce.current)
-    if (q.length < 2) {
-      setSearchResults([])
-      return
-    }
-    setSearchLoading(true)
-    searchDebounce.current = setTimeout(async () => {
-      try {
-        const res = await fetch(`/api/people-search?q=${encodeURIComponent(q)}`)
+    if (forceExternal) return
+    const controller = new AbortController()
+    const { signal } = controller
+    setTeamsLoading(true)
+    setTeamsFailed(false)
+    fetch('/api/team-list', { signal })
+      .then(async res => {
+        if (!res.ok) throw new Error()
         const data = await res.json()
-        setSearchResults(data.people || [])
+        if (signal.aborted) return
+        setTeams(data.teams)
+        if (data.teams.length === 1) setTeamId(String(data.teams[0].id))
+      })
+      .catch(() => { if (!signal.aborted) setTeamsFailed(true) })
+      .finally(() => { if (!signal.aborted) setTeamsLoading(false) })
+    return () => controller.abort()
+  }, [forceExternal, retryTeams])
+
+  const query = (mappingDropdownOpen2 ? mappingSearch2 : mappingDropdownOpen ? mappingSearch : '').trim()
+  useEffect(() => {
+    setSearchResults([])
+    setSearchFailed(false)
+    setSearchLoading(query.length >= 2)
+    if (query.length < 2) return
+    const controller = new AbortController()
+    const { signal } = controller
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/people-search?q=${encodeURIComponent(query)}`, { signal })
+        if (!res.ok) throw new Error()
+        const data = await res.json()
+        if (!signal.aborted) setSearchResults(data.people)
       } catch {
-        setSearchResults([])
+        if (!signal.aborted) setSearchFailed(true)
       } finally {
-        setSearchLoading(false)
+        if (!signal.aborted) setSearchLoading(false)
       }
     }, 250)
-  }, []);
-
-  // Auto-resolve player mappings when preview data or people change
-  useEffect(() => {
-    if (!preview || !ourTeam || people.length === 0) return
-
-    const teamPlayers = preview.players[ourTeam] || []
-    const newMappings: Record<string, string> = {}
-
-    for (const playerName of teamPlayers) {
-      const match = people.find((p) =>
-        p.gameAliases.some((alias) => alias.toLowerCase() === playerName.toLowerCase()),
-      )
-      if (match) {
-        newMappings[playerName] = String(match.id)
-      }
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
     }
+  }, [query])
 
-    setPlayerMappings((prev) => ({ ...prev, ...newMappings }))
-  }, [preview, ourTeam, people])
-
-  // Auto-resolve player mappings for team 2
+  // Never carry a selection to another side or roster. A delayed roster
+  // response may fill defaults, but must respect a manual choice or Skip.
   useEffect(() => {
-    if (!preview || !opponentTeamName || people2.length === 0) return
-
-    const teamPlayers = preview.players[opponentTeamName] || []
-    const newMappings: Record<string, string> = {}
-
-    for (const playerName of teamPlayers) {
-      const match = people2.find((p) =>
-        p.gameAliases.some((alias) => alias.toLowerCase() === playerName.toLowerCase()),
-      )
-      if (match) {
-        newMappings[playerName] = String(match.id)
-      }
-    }
-
-    setPlayerMappings2((prev) => ({ ...prev, ...newMappings }))
-  }, [preview, opponentTeamName, people2])
+    setPlayerMappings({})
+    setPlayerMappings2({})
+    setMappingDropdownOpen(null)
+    setMappingDropdownOpen2(null)
+  }, [teamId, externalMode, ourTeam, preview])
+  useEffect(() => { setPlayerMappings2({}) }, [teamId2])
+  useEffect(() => {
+    if (people.length) setPlayerMappings(prev => ({ ...matchRoster(ourPlayers, people), ...prev }))
+  }, [ourPlayers, people, teamId, externalMode])
+  useEffect(() => {
+    if (people2.length) setPlayerMappings2(prev => ({ ...matchRoster(opponentPlayers, people2), ...prev }))
+  }, [opponentPlayers, people2, teamId2])
 
   // Close opponent suggestions on outside click
   useEffect(() => {
@@ -324,6 +323,8 @@ export default function ScrimUploadView({
       if (data.error) {
         await alert({ message: data.error, variant: 'danger' })
       } else {
+        setState('idle')
+        setResult(null)
         setPreview(data)
         setStep('mapping')
         if (data.team1) {
@@ -354,13 +355,13 @@ export default function ScrimUploadView({
       if (scrimName) formData.append('name', scrimName)
       if (scrimDate) formData.append('date', scrimDate)
       formData.append('ourTeam', ourTeam)
-      formData.append('mappings', JSON.stringify(playerMappings))
+      formData.append('mappings', JSON.stringify(selected(playerMappings)))
       if (opponentNameOverride.trim() && opponentNameOverride.trim() !== opponentTeamName) {
         formData.append('opponentName', opponentNameOverride.trim())
       }
       if (!externalMode && dualTeam && teamId2) {
         formData.append('teamId2', teamId2)
-        formData.append('mappings2', JSON.stringify(playerMappings2))
+        formData.append('mappings2', JSON.stringify(selected(playerMappings2)))
       }
       if (allowDuplicates) formData.append('allowDuplicates', 'true')
       return formData
@@ -424,7 +425,12 @@ export default function ScrimUploadView({
         <div className="scrim-upload__mapping-dropdown-wrap">
           <button
             type="button"
-            onClick={() => setOpenDropdown(isOpen ? null : playerName)}
+            onClick={() => {
+              setMappingDropdownOpen(null)
+              setMappingDropdownOpen2(null)
+              setSearch('')
+              setOpenDropdown(isOpen ? null : playerName)
+            }}
             className={`scrim-upload__person-trigger ${mappedPerson ? 'scrim-upload__person-trigger--mapped' : ''}`}
           >
             <span>{mappedPerson ? `✓ ${mappedPerson.name}` : 'Select person…'}</span>
@@ -439,7 +445,7 @@ export default function ScrimUploadView({
                     autoFocus
                     placeholder="Search all people…"
                     value={search}
-                    onChange={(e) => handleMappingSearch(e.target.value)}
+                    onChange={(e) => setSearch(e.target.value)}
                     onClick={(e) => e.stopPropagation()}
                   />
                 </div>
@@ -449,7 +455,7 @@ export default function ScrimUploadView({
                   onClick={() => {
                     setMappings((prev) => {
                       const next = { ...prev }
-                      delete next[playerName]
+                      next[playerName] = ''
                       return next
                     })
                     setOpenDropdown(null)
@@ -478,7 +484,7 @@ export default function ScrimUploadView({
                 {search.length >= 2 && (
                   <>
                     <div className="scrim-upload__menu-divider">
-                      {searchLoading ? 'Searching…' : `Search Results${searchResults.length > 0 ? ` (${searchResults.length})` : ''}`}
+                      {searchFailed ? 'Search failed. Try again.' : searchLoading ? 'Searching…' : `Search Results${searchResults.length > 0 ? ` (${searchResults.length})` : ''}`}
                     </div>
                     {searchResults.filter(sr => !peopleList.some(p => p.id === sr.id)).map((person) => (
                       <button
@@ -521,10 +527,10 @@ export default function ScrimUploadView({
         {/* Header */}
         <div className="scrim-upload__header-wrap">
           <div className="scrim-upload__back-row">
-            <a href="/admin/scrims" className="scrim-upload__back-link">
+            <Link href="/admin/scrims" className="scrim-upload__back-link">
               <ArrowLeft size={12} className="scrim-upload__inline-icon" />
               Back to scrims
-            </a>
+            </Link>
           </div>
           <ScrimBreadcrumbs items={[{ label: 'Scrim Analytics', href: '/admin/scrim-dashboard' }, { label: 'Upload' }]} />
           <h1 className="scrim-upload__title">Upload scrim logs</h1>
@@ -552,7 +558,9 @@ export default function ScrimUploadView({
               Upload <code className="scrim-upload__code">.txt</code>{' '}
               log files from the ScrimTime workshop code (
               <code className="scrim-upload__code">DKEEH</code>
-              ). Each file represents one map.
+              ). Each file represents one map. For accurate support stats, enable{' '}
+              <strong>Log Generator → Healing</strong> before playing. Some heroes report
+              zero healing in the summary even when they healed.
             </p>
 
             {/* Scrim Name */}
@@ -593,13 +601,17 @@ export default function ScrimUploadView({
             </div>
 
             {/* External-team toggle (managers with the option; coaches are locked in) */}
-            {allowOrgUpload && !forceExternal && (
+            {allowExternal && !forceExternal && (
               <div className="scrim-upload__field">
                 <label className="scrim-upload__checkbox-label">
                   <input
                     type="checkbox"
                     checked={externalMode}
-                    onChange={(e) => setExternalMode(e.target.checked)}
+                    onChange={(e) => {
+                      setExternalMode(e.target.checked)
+                      setTeamId2('')
+                      setDualTeam(false)
+                    }}
                   />{' '}
                   Scrim for a team outside the org
                 </label>
@@ -668,6 +680,10 @@ export default function ScrimUploadView({
                           key={team.id}
                           type="button"
                           onClick={() => {
+                            if (String(team.id) !== teamId) {
+                              setTeamId2('')
+                              setDualTeam(false)
+                            }
                             setTeamId(String(team.id))
                             setTeamDropdownOpen(false)
                             setTeamSearch('')
@@ -682,7 +698,8 @@ export default function ScrimUploadView({
                 </>
               )}
               <p className="scrim-upload__hint">
-                Which team does this scrim belong to?
+                {teamsFailed ? <>Teams could not be loaded. <button type="button" onClick={() => setRetryTeams(v => v + 1)}>Retry</button></>
+                  : teams.length === 1 ? 'Your assigned team' : 'Which team does this scrim belong to?'}
               </p>
             </div>
             )}
@@ -757,12 +774,12 @@ export default function ScrimUploadView({
         {/* ════════════════════════════════════════════
             STEP 2: Player Mapping
             ════════════════════════════════════════════ */}
-        {step === 'mapping' && preview && (
+        {step === 'mapping' && preview && state !== 'success' && (
           <>
             {/* Back button */}
             <button
               type="button"
-              onClick={() => setStep('form')}
+              disabled={state === 'uploading'} onClick={() => setStep('form')}
               className="scrim-upload__back-link scrim-upload__step-back"
             >
               <ArrowLeft size={12} className="scrim-upload__inline-icon" />
@@ -797,7 +814,12 @@ export default function ScrimUploadView({
                   <button
                     key={t}
                     type="button"
-                    onClick={() => setOurTeam(t)}
+                    onClick={() => {
+                      if (ourTeam !== t) {
+                        setOurTeam(t)
+                        setOpponentNameOverride(ourTeam)
+                      }
+                    }}
                     className={`scrim-upload__team-choice-btn ${ourTeam === t ? 'scrim-upload__team-choice-btn--selected' : ''}`}
                   >
                     {t}
@@ -815,6 +837,7 @@ export default function ScrimUploadView({
                 Link in-game names to roster members. Auto-matched players are shown in green.
               </p>
 
+              {roster.failed && <p role="alert">Roster unavailable. <button type="button" onClick={roster.retry}>Retry</button></p>}
               {ourPlayers.length === 0 ? (
                 <p className="scrim-upload__hint scrim-upload__hint--italic">
                   No players found for this team in the log files.
@@ -834,8 +857,8 @@ export default function ScrimUploadView({
               {/* Mapping summary */}
               {ourPlayers.length > 0 && (
                 <div className="scrim-upload__mapping-summary">
-                  {Object.keys(playerMappings).length} of {ourPlayers.length} players mapped
-                  {Object.keys(playerMappings).length === ourPlayers.length && (
+                  {Object.keys(selected(playerMappings)).length} of {ourPlayers.length} players mapped
+                  {Object.keys(selected(playerMappings)).length === ourPlayers.length && (
                     <span className="scrim-upload__mapping-complete">
                       <Check size={12} className="scrim-upload__inline-icon--sm" />
                       All mapped
@@ -846,7 +869,7 @@ export default function ScrimUploadView({
             </div>
 
             {/* ═══ Dual Team Section ═══ */}
-            {!externalMode && (
+            {!externalMode && teams.length > 1 && (
             <div className="scrim-upload__section">
               <label className="scrim-upload__checkbox-label">
                 <input
@@ -918,6 +941,7 @@ export default function ScrimUploadView({
                     </div>
                   </div>
 
+                  {otherRoster.failed && <p role="alert">Second roster unavailable. <button type="button" onClick={otherRoster.retry}>Retry</button></p>}
                   {/* Team 2 Player Mapping */}
                   {teamId2 && opponentPlayers.length > 0 && (
                     <>
@@ -935,8 +959,8 @@ export default function ScrimUploadView({
                       </div>
                       {/* Mapping summary for team 2 */}
                       <div className="scrim-upload__mapping-summary scrim-upload__mapping-summary--tight">
-                        {Object.keys(playerMappings2).length} of {opponentPlayers.length} players mapped
-                        {Object.keys(playerMappings2).length === opponentPlayers.length && (
+                        {Object.keys(selected(playerMappings2)).length} of {opponentPlayers.length} players mapped
+                        {Object.keys(selected(playerMappings2)).length === opponentPlayers.length && (
                           <span className="scrim-upload__mapping-complete">
                             <Check size={12} className="scrim-upload__inline-icon--sm" />
                             All mapped
@@ -1001,7 +1025,7 @@ export default function ScrimUploadView({
             {/* Upload Button */}
             <button
               onClick={handleUpload}
-              disabled={state === 'uploading'}
+              disabled={state === 'uploading' || (!externalMode && dualTeam && !teamId2)}
               className={`scrim-upload__submit-btn ${state === 'uploading' ? 'scrim-upload__submit-btn--loading' : 'scrim-upload__submit-btn--upload'}`}
             >
               {state === 'uploading' ? (
@@ -1022,16 +1046,21 @@ export default function ScrimUploadView({
         {result && (
           <div className={`scrim-upload__result ${state === 'success' ? 'scrim-upload__result--success' : 'scrim-upload__result--error'}`}>
             <p className={`scrim-upload__result-message ${state === 'success' ? 'scrim-upload__result-message--success' : 'scrim-upload__result-message--error'}`}
-              style={{ marginBottom: result.scrims ? '12px' : '0' }}
+              style={{ marginBottom: result.scrim ? '12px' : '0' }}
             >
               {state === 'success' ? <Check size={14} className="scrim-upload__inline-icon" /> : <AlertCircle size={14} className="scrim-upload__inline-icon" />}
               {result.message || (state === 'success' ? 'Scrim uploaded successfully!' : 'Upload failed')}
             </p>
 
+            {result.scrim && (
+              <Link href={`/admin/scrim?scrimId=${result.scrim.id}`} className="scrim-upload__result-link">
+                Review {result.scrim.name} ({result.totalMaps} {result.totalMaps === 1 ? 'map' : 'maps'})
+              </Link>
+            )}
             {state === 'success' && (
-              <a href="/admin/scrims" className="scrim-upload__result-link">
+              <Link href="/admin/scrims" className="scrim-upload__result-link">
                 <ArrowLeft size={12} /> View all scrims
-              </a>
+              </Link>
             )}
           </div>
         )}

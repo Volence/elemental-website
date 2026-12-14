@@ -1,6 +1,9 @@
 'use client'
 
-import React, { useState, useEffect } from 'react'
+import { ProductionWeekFilter, useProductionWeek } from './ProductionWeekFilter'
+import { useProductionMatches } from './useProductionMatches'
+import { ErrorState } from '@/admin-kit'
+import React from 'react'
 import { AlertTriangle, BarChart3, Calendar, Users, XCircle } from 'lucide-react'
 
 interface User {
@@ -33,30 +36,8 @@ interface StaffWorkload {
 }
 
 export function SummaryView() {
-  const [matches, setMatches] = useState<Match[]>([])
-  const [loading, setLoading] = useState(true)
-
-  useEffect(() => {
-    fetchMatches()
-  }, [])
-
-  const fetchMatches = async () => {
-    try {
-      setLoading(true)
-      const today = new Date()
-      today.setHours(0, 0, 0, 0)
-
-      const query = `/api/matches?where[date][greater_than_equal]=${today.toISOString()}&where[productionWorkflow.isArchived][not_equals]=true&where[status][not_equals]=complete&sort=date&limit=100&depth=2`
-
-      const response = await fetch(query)
-      const data = await response.json()
-      setMatches(data.docs || [])
-    } catch (error) {
-      console.error('Error fetching matches:', error)
-    } finally {
-      setLoading(false)
-    }
-  }
+  const { matches: upcoming, loading, loadError, fetchMatches } = useProductionMatches<Match>()
+  const { week, weeks, setWeek, visible: matches } = useProductionWeek(upcoming)
 
   const getUserName = (user: User | number | null | undefined): string => {
     if (!user) return 'Unknown'
@@ -79,8 +60,9 @@ export function SummaryView() {
   }
 
   const scheduleStats = {
-    included: matches.filter(m => m.productionWorkflow?.includeInSchedule).length,
-    ready: matches.filter(m => m.productionWorkflow?.coverageStatus === 'full').length
+    included: matches.filter(m => m.productionWorkflow?.includeInSchedule &&
+      ['partial', 'full'].includes(m.productionWorkflow.coverageStatus)).length,
+    ready: matches.filter(m => m.productionWorkflow?.coverageStatus === 'full' && !m.productionWorkflow.includeInSchedule).length
   }
 
   // Calculate staff workload
@@ -139,6 +121,7 @@ export function SummaryView() {
     return pw.coverageStatus === 'none' || pw.coverageStatus === 'partial'
   })
 
+  if (loadError) return <ErrorState message="Could not load upcoming matches." onRetry={fetchMatches} />
   if (loading) {
     return <div className="production-dashboard__loading">Loading summary...</div>
   }
@@ -148,10 +131,11 @@ export function SummaryView() {
       <div className="production-dashboard__header">
         <h2>Production Summary</h2>
         <p className="production-dashboard__subtitle">
-          Overview of this week's match coverage and staff assignments
+          Coverage and staff assignments for upcoming matches
         </p>
       </div>
 
+      <ProductionWeekFilter week={week} weeks={weeks} setWeek={setWeek} />
       <div className="summary-grid">
         {/* Coverage Overview */}
         <div className="summary-card">
@@ -174,15 +158,15 @@ export function SummaryView() {
             <div className="summary-progress__bar">
               <div
                 className="summary-progress__fill summary-progress__fill--full"
-                style={{ width: `${(coverageStats.full / coverageStats.total) * 100}%` }}
+                style={{ width: `${(coverageStats.full / (coverageStats.total || 1)) * 100}%` }}
               />
               <div
                 className="summary-progress__fill summary-progress__fill--partial"
-                style={{ width: `${(coverageStats.partial / coverageStats.total) * 100}%` }}
+                style={{ width: `${(coverageStats.partial / (coverageStats.total || 1)) * 100}%` }}
               />
             </div>
             <div className="summary-progress__label">
-              {Math.round(((coverageStats.full + coverageStats.partial) / coverageStats.total) * 100)}% of matches have coverage
+              {Math.round(((coverageStats.full + coverageStats.partial) / (coverageStats.total || 1)) * 100)}% of matches have coverage
             </div>
           </div>
         </div>
@@ -203,7 +187,7 @@ export function SummaryView() {
           <p className="summary-card__description">
             {scheduleStats.included === 0
               ? 'No matches selected for broadcast yet. Use Schedule Builder to add matches.'
-              : `${scheduleStats.included} match${scheduleStats.included !== 1 ? 'es' : ''} scheduled for broadcast this week.`}
+              : `${scheduleStats.included} match${scheduleStats.included !== 1 ? 'es' : ''} selected for broadcast.`}
           </p>
         </div>
 

@@ -1,5 +1,7 @@
 'use client'
 
+import { formatScrimDate } from '@/components/ScrimShared/date'
+
 /**
  * Scrim page - /admin/scrim?scrimId=N
  *
@@ -9,7 +11,8 @@
  * links, and is the target of "Recent Scrims" style links.
  */
 
-import React, { useEffect, useState } from 'react'
+import React from 'react'
+import { useStats } from '@/components/ScrimShared/useStats'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { Map as MapIcon } from 'lucide-react'
@@ -55,31 +58,12 @@ const RESULT_COLOR: Record<string, string> = {
 export default function ScrimDetailView() {
   const searchParams = useSearchParams()
   const scrimId = searchParams.get('scrimId')
-  const [scrim, setScrim] = useState<ScrimData | null>(null)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    if (!scrimId) {
-      setError('No scrim specified')
-      return
-    }
-    let cancelled = false
-    ;(async () => {
-      try {
-        const res = await fetch(`/api/scrims?scrimId=${encodeURIComponent(scrimId)}&limit=1`)
-        const data = await res.json()
-        if (cancelled) return
-        const s = (data.scrims ?? [])[0]
-        if (!s) setError('Scrim not found (or not in your scope)')
-        else setScrim(s)
-      } catch {
-        if (!cancelled) setError('Failed to load scrim')
-      }
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [scrimId])
+  const result = useStats<{ scrims: ScrimData[] }>(
+    scrimId ? `/api/scrims?scrimId=${encodeURIComponent(scrimId)}&limit=1` : null,
+  )
+  const scrim = result.data?.scrims[0]
+  const error = !scrimId ? 'No scrim specified' : result.error ??
+    (!result.loading && !scrim ? 'Scrim not found or outside your access' : null)
 
   if (error) {
     return (
@@ -118,7 +102,7 @@ export default function ScrimDetailView() {
         <h1 className="scrim-page__title">{scrim.name}</h1>
       </div>
       <div style={{ color: SCRIM_COLORS.textMuted, fontSize: 12, marginBottom: 16 }}>
-        {new Date(scrim.date).toLocaleDateString()}
+        {formatScrimDate(scrim.date)}
         {scrim.teamName ? ` · ${scrim.teamName}` : ''}
         {opponent ? ` vs ${opponent}` : ''}
       </div>

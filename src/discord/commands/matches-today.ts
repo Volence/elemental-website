@@ -1,5 +1,5 @@
 import type { ChatInputCommandInteraction } from 'discord.js'
-import { FACEIT_DIVISIONS } from '@/utilities/divisions'
+import { byDivision, matchDay, pages, sendEmbeds, displaySides } from '../utils/matchCommands'
 import { EmbedBuilder } from 'discord.js'
 import { getPayload } from 'payload'
 import configPromise from '@payload-config'
@@ -10,38 +10,19 @@ export async function handleMatchesToday(interaction: ChatInputCommandInteractio
 
     const payload = await getPayload({ config: configPromise })
 
-    // Use a match-day window that covers both EU and NA timezones
-    // EU matches are typically 19:00-21:00 UTC, NA matches 01:00-02:00 UTC (next day)
-    // Window: 08:00 UTC today → 08:00 UTC tomorrow (= 3AM ET → 3AM ET)
-    const now = new Date()
-    const startOfDay = new Date(now)
-    startOfDay.setUTCHours(8, 0, 0, 0)
-    // If it's before 8 AM UTC, shift window back by one day
-    if (now.getUTCHours() < 8) {
-      startOfDay.setUTCDate(startOfDay.getUTCDate() - 1)
-    }
-    const endOfDay = new Date(startOfDay)
-    endOfDay.setUTCDate(endOfDay.getUTCDate() + 1)
-
-    // Fetch all matches scheduled for today
+    const day = matchDay()
     const matches = await payload.find({
       collection: 'matches',
-      where: {
-        and: [
-          { date: { greater_than_equal: startOfDay.toISOString() } },
-          { date: { less_than_equal: endOfDay.toISOString() } },
-          { status: { not_equals: 'cancelled' } },
-        ],
-      },
-      limit: 50,
-      sort: 'date',
-      depth: 2, // Populate team relationships
+      where: { and: [...day.where, { status: { not_equals: 'cancelled' } }] },
+      pagination: false, sort: 'date', depth: 1,
     })
 
     const embed = new EmbedBuilder()
       .setTitle(`📅 Today's Matches`)
       .setColor(0x00d4aa)
-      .setFooter({ text: `${now.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}` })
+      .setFooter({ text: day.start.toLocaleDateString('en-US', {
+        timeZone: 'UTC', weekday: 'long', month: 'long', day: 'numeric', year: 'numeric',
+      }) })
 
     if (!matches.docs.length) {
       embed.setDescription('No matches scheduled for today.')
@@ -49,56 +30,19 @@ export async function handleMatchesToday(interaction: ChatInputCommandInteractio
       return
     }
 
-    // Group matches by division for cleaner display
-    const matchesByDivision: Record<string, any[]> = {}
-    
-    for (const match of matches.docs) {
-      const division = match.league || 'Other'
-      if (!matchesByDivision[division]) {
-        matchesByDivision[division] = []
-      }
-      matchesByDivision[division].push(match)
-    }
-
-    // Division display order
-    const divisionOrder: string[] = [...FACEIT_DIVISIONS, 'Other']
-    const sortedDivisions = Object.keys(matchesByDivision).sort(
-      (a, b) => divisionOrder.indexOf(a) - divisionOrder.indexOf(b)
-    )
-
     const sections: string[] = []
-    
-    for (const division of sortedDivisions) {
-      const divMatches = matchesByDivision[division]
+    for (const [division, divMatches] of byDivision(matches.docs)) {
       const matchLines: string[] = []
 
       for (const match of divMatches) {
         const matchDate = new Date(match.date)
         const timeStr = `<t:${Math.floor(matchDate.getTime() / 1000)}:t>`
 
-        // Get team 1 name
-        let team1Name = 'TBD'
-        if (match.team1Type === 'internal' && match.team1Internal) {
-          const t1 = match.team1Internal
-          team1Name = typeof t1 === 'object' ? t1.name : 'ELMT Team'
-        } else if (match.team1Type === 'external' && match.team1External) {
-          team1Name = match.team1External
-        } else if (match.team?.name) {
-          team1Name = match.team.name
-        }
-
-        // Get team 2 / opponent name
-        let team2Name = match.opponent || 'TBD'
-        if (match.team2Type === 'internal' && match.team2Internal) {
-          const t2 = match.team2Internal
-          team2Name = typeof t2 === 'object' ? t2.name : 'ELMT Team'
-        } else if (match.team2Type === 'external' && match.team2External) {
-          team2Name = match.team2External
-        }
+        const { team1Name, team2Name } = displaySides(match)
 
         // Status indicator + score for completed matches
         const isComplete = match.status === 'complete'
-        let statusIcon = isComplete ? '✅' : '⏳'
+        const statusIcon = isComplete ? '✅' : '⏳'
         
         // Add score for completed matches
         let scoreStr = ''
@@ -129,10 +73,11 @@ export async function handleMatchesToday(interaction: ChatInputCommandInteractio
 
       // Division header with emoji
       const divEmoji = division === 'Masters' ? '👑' : division === 'Expert' ? '⭐' : division === 'Advanced' ? '🔷' : division === 'Intermediate' ? '🔹' : division === 'Open' ? '🟢' : '📋'
-      sections.push(`${divEmoji} **${division}** (${divMatches.length})\n${matchLines.join('\n\n')}`)
+      const heading = `${divEmoji} **${division}** (${divMatches.length})\n`
+      for (const page of pages(matchLines, 4096 - heading.length)) sections.push(heading + page)
     }
 
-    embed.setDescription(sections.join('\n\n───\n\n'))
+    const descriptions = pages(sections, 4096, '\n\n───\n\n')
 
     // Add match count
     const scheduledCount = matches.docs.filter(m => m.status === 'scheduled').length
@@ -152,7 +97,7 @@ export async function handleMatchesToday(interaction: ChatInputCommandInteractio
       })
     }
 
-    await interaction.editReply({ embeds: [embed] })
+    await sendEmbeds(interaction, descriptions.map(text => new EmbedBuilder(embed.toJSON()).setDescription(text)))
   } catch (error) {
     console.error('Error handling matches today command:', error)
     if (interaction.deferred) {

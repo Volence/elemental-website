@@ -23,6 +23,13 @@ export function PastMatches({
     return null
   }
 
+  const pageUrl = (page: number) => {
+    const params = new URLSearchParams()
+    if (searchQuery) params.set('q', searchQuery)
+    if (page > 1) params.set('page', String(page))
+    return params.size ? `/matches?${params}` : '/matches'
+  }
+
   return (
     <div>
       {/* Separator - only show if there's content above */}
@@ -63,12 +70,13 @@ export function PastMatches({
         <div className="mt-8 flex items-center justify-center gap-2">
           {/* Previous Button */}
           <Link
-            href={`/matches${currentPage > 1 ? `?page=${currentPage - 1}` : ''}`}
+            href={pageUrl(Math.max(1, currentPage - 1))}
             className={`
                     flex items-center gap-1 px-4 py-2 rounded-lg border transition-colors
                     ${currentPage === 1 ? 'border-border bg-card/30 text-muted-foreground cursor-not-allowed pointer-events-none' : 'border-border bg-card hover:bg-card/80 text-foreground'}
                   `}
             aria-disabled={currentPage === 1}
+            tabIndex={currentPage === 1 ? -1 : undefined}
           >
             <ChevronLeft className="w-4 h-4" />
             <span className="hidden sm:inline">Previous</span>
@@ -92,7 +100,7 @@ export function PastMatches({
                   <React.Fragment key={pageNum}>
                     {showEllipsis && <span className="px-2 text-muted-foreground">...</span>}
                     <Link
-                      href={`/matches${pageNum === 1 ? '' : `?page=${pageNum}`}`}
+                      href={pageUrl(pageNum)}
                       className={`
                               w-10 h-10 flex items-center justify-center rounded-lg border transition-colors
                               ${pageNum === currentPage ? 'border-primary bg-primary text-primary-foreground font-semibold' : 'border-border bg-card hover:bg-card/80 text-foreground'}
@@ -108,12 +116,13 @@ export function PastMatches({
 
           {/* Next Button */}
           <Link
-            href={`/matches?page=${currentPage + 1}`}
+            href={pageUrl(Math.min(totalPages, currentPage + 1))}
             className={`
                     flex items-center gap-1 px-4 py-2 rounded-lg border transition-colors
                     ${currentPage === totalPages ? 'border-border bg-card/30 text-muted-foreground cursor-not-allowed pointer-events-none' : 'border-border bg-card hover:bg-card/80 text-foreground'}
                   `}
             aria-disabled={currentPage === totalPages}
+            tabIndex={currentPage === totalPages ? -1 : undefined}
           >
             <span className="hidden sm:inline">Next</span>
             <ChevronRight className="w-4 h-4" />

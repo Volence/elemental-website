@@ -1,10 +1,12 @@
 'use client'
 
-import React, { useState, useEffect, useMemo } from 'react'
+import Link from 'next/link'
+import React, { useState, useMemo } from 'react'
 import { Loader2, AlertCircle, X } from 'lucide-react'
 import RangeFilter, { type RangeValue } from '@/components/RangeFilter'
 import ScrimAnalyticsTabs from '@/components/ScrimAnalyticsTabs'
-import { ScrimBreadcrumbs } from '@/components/ScrimShared'
+import { useStats } from '@/components/ScrimShared/useStats'
+import { useUrlParamState, ScrimBreadcrumbs } from '@/components/ScrimShared'
 
 type PlayerSummary = {
   name: string
@@ -47,24 +49,14 @@ const COLUMNS: { key: SortKey; label: string; align: 'left' | 'right' }[] = [
  * Opponent players (no payloadTeamId) appear below, searchable.
  */
 export default function ScrimPlayerListView() {
-  const [players, setPlayers] = useState<PlayerSummary[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
   const [sortKey, setSortKey] = useState<SortKey>('mapsPlayed')
   const [sortDir, setSortDir] = useState<SortDir>('desc')
   const [search, setSearch] = useState('')
-  const [range, setRange] = useState<RangeValue>('last20')
-
-  useEffect(() => {
-    fetch(`/api/player-stats?range=${range}`)
-      .then((r) => r.json())
-      .then((d) => {
-        if (d.error) setError(d.error)
-        else setPlayers(d.players)
-      })
-      .catch(() => setError('Failed to fetch player stats'))
-      .finally(() => setLoading(false))
-  }, [range])
+  const [range, setRange] = useUrlParamState('range', 'last20')
+  const { data, error, loading, retry } = useStats<{ players: PlayerSummary[] }>(
+    `/api/player-stats?range=${encodeURIComponent(range)}`,
+  )
+  const players = useMemo(() => data?.players ?? [], [data])
 
   const handleSort = (key: SortKey) => {
     if (sortKey === key) {
@@ -137,15 +129,16 @@ export default function ScrimPlayerListView() {
       <div className="scrim-players__error">
         <AlertCircle size={16} style={{ verticalAlign: 'middle', marginRight: '6px' }} />
         {error}
+        <button className="kit-btn" onClick={retry}>Retry</button>
       </div>
     )
   }
 
-  const navigateToPlayer = (p: PlayerSummary) => {
+  const playerUrl = (p: PlayerSummary) => {
     const url = p.personId
       ? `/admin/scrim-player-detail?personId=${p.personId}`
       : `/admin/scrim-player-detail?player=${encodeURIComponent(p.name)}`
-    window.location.href = url
+    return `${url}&range=${encodeURIComponent(range)}`
   }
 
   const renderTableHead = (showTeam = true) => (
@@ -154,11 +147,13 @@ export default function ScrimPlayerListView() {
         {COLUMNS.filter(col => showTeam || col.key !== 'team').map((col) => (
           <th
             key={col.key}
-            onClick={() => handleSort(col.key)}
+            aria-sort={sortKey === col.key ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined}
             className={`scrim-players__th ${sortKey === col.key ? 'scrim-players__th--sorted' : ''} ${col.align === 'right' ? 'scrim-players__th--right' : ''}`}
           >
-            {col.label}
-            {sortKey === col.key && (sortDir === 'asc' ? ' ↑' : ' ↓')}
+            <button type="button" className="scrim-table-sort" onClick={() => handleSort(col.key)}>
+              {col.label}
+              {sortKey === col.key && (sortDir === 'asc' ? ' ↑' : ' ↓')}
+            </button>
           </th>
         ))}
       </tr>
@@ -168,10 +163,12 @@ export default function ScrimPlayerListView() {
   const renderPlayerRow = (p: PlayerSummary, showTeam = true) => (
     <tr
       key={p.personId ? `pid-${p.personId}` : p.name}
-      onClick={() => navigateToPlayer(p)}
+      onClick={() => { window.location.href = playerUrl(p) }}
       className="scrim-players__row"
     >
-      <td className="scrim-players__td scrim-players__td--name">{p.name}</td>
+      <td className="scrim-players__td scrim-players__td--name">
+        <Link href={playerUrl(p)} onClick={e => e.stopPropagation()}>{p.name}</Link>
+      </td>
       {showTeam && <td className="scrim-players__td scrim-players__td--secondary">{p.team}</td>}
       <td className="scrim-players__td scrim-players__td--secondary">{p.mostPlayedHero}</td>
       <td className="scrim-players__td scrim-players__td--maps">{p.mapsPlayed}</td>
@@ -199,10 +196,12 @@ export default function ScrimPlayerListView() {
               </span>
             </div>
             <p className="scrim-players__subtitle">
-              Aggregated career stats across all scrims
+              {range === 'last20' || range === 'last50'
+                ? `Each player’s last ${range === 'last20' ? 20 : 50} maps played`
+                : range === 'last30d' ? 'Maps played in the last 30 days' : 'All maps played'}
             </p>
           </div>
-          <RangeFilter value={range} onChange={setRange} />
+          <RangeFilter value={range as RangeValue} onChange={setRange} />
         </div>
       </div>
 
@@ -212,7 +211,7 @@ export default function ScrimPlayerListView() {
           <div className="scrim-players__team-header">
             <h2 className="scrim-players__team-name">
               <a
-                href={`/admin/scrim-team?teamId=${section.teamId}`}
+                href={`/admin/scrim-team?teamId=${section.teamId}&range=${encodeURIComponent(range)}`}
                 className="scrim-players__team-link"
               >
                 {section.name}

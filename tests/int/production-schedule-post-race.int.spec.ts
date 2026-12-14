@@ -9,7 +9,8 @@ vi.mock('@/discord/bot', () => ({
 vi.mock('payload', () => ({ getPayload: vi.fn() }))
 vi.mock('@payload-config', () => ({ default: {} }))
 
-import { postProductionSchedule } from '@/discord/services/productionSchedulePost'
+import { getPayload } from 'payload'
+import { postProductionSchedule, refreshProductionSchedule, runWeeklySchedulePostCheck } from '@/discord/services/productionSchedulePost'
 
 const snowflakeAt = (ms: number, n = 0) => String(((BigInt(ms) - 1420070400000n) << 22n) + BigInt(n))
 
@@ -38,7 +39,7 @@ function fakeChannel() {
     messages: {
       fetch: async (id: string) => {
         const entry = history.find((m) => m.id === id)
-        if (!entry) throw new Error('Unknown Message')
+        if (!entry) throw Object.assign(new Error('Unknown Message'), { code: 10008 })
         return toMessage(entry)
       },
     },
@@ -61,6 +62,66 @@ describe('postProductionSchedule', () => {
     channels.clear()
     channels.set('staff', fakeChannel())
     channels.set('public', fakeChannel())
+  })
+
+  it.each(['new', 'update'] as const)('posts only the four previewed matches on %s and refresh', async (mode) => {
+    const payload = fakePayload()
+    vi.mocked(getPayload).mockResolvedValue(payload)
+    const messageId = snowflakeAt(Date.now())
+    await payload.updateGlobal({ data: { schedulePost: { staffMessageIds: messageId, matchIds: '9' } } })
+    const rows = [9, 1, 2, 3, 4, 5].map(id => ({
+      id, opponent: 'Rival ' + id,
+      date: new Date(Date.now() + (id === 9 ? -35 : id) * 86400000).toISOString(),
+      productionWorkflow: { coverageStatus: 'partial', includeInSchedule: true },
+    }))
+    payload.find = async ({ where }: any) => {
+      const ids = where.and?.find((clause: any) => clause.id)?.id.in
+      return { docs: rows.filter(row => ids ? ids.includes(row.id) : row.id !== 9 || where.or) }
+    }
+    await postProductionSchedule(payload, { mode, matchIds: [1, 2, 3, 4] })
+    for (const step of ['manual', 'refresh']) {
+      if (step === 'refresh') await refreshProductionSchedule()
+      expect((await payload.findGlobal()).schedulePost.matchIds).toBe('1,2,3,4')
+      for (const channel of channels.values()) {
+        const text = channel.history.map((m: any) => m.content).join('')
+        expect(text.match(/Rival \d/g)).toEqual(['Rival 1', 'Rival 2', 'Rival 3', 'Rival 4'])
+      }
+    }
+  })
+
+  it('keeps the automatic broadcast post inside the Eastern week even across DST', async () => {
+    const payload = fakePayload()
+    vi.mocked(getPayload).mockResolvedValue(payload)
+    const now = new Date('2026-03-02T15:00:00Z')
+    const messageId = snowflakeAt(now.getTime() - 7 * 86400000)
+    await payload.updateGlobal({ data: { schedulePost: { staffMessageIds: messageId, matchIds: '9' } } })
+    const matches = ['2026-03-09T03:59:00Z', '2026-03-09T04:00:00Z'].map((date, i) => ({
+      date, id: i + 1, opponent: 'Rival ' + i,
+      productionWorkflow: { coverageStatus: 'partial', includeInSchedule: true },
+    }))
+    payload.find = async ({ where }: any) => {
+      const before = where.and.find((clause: any) => clause.date?.less_than)?.date.less_than
+      return { docs: matches.filter(m => !before || Date.parse(m.date) < Date.parse(before)) }
+    }
+    await runWeeklySchedulePostCheck(now)
+    expect((await payload.findGlobal()).schedulePost.matchIds).toBe('1')
+  })
+
+  it('refuses a stale selection before sending either post', async () => {
+    await expect(postProductionSchedule(fakePayload(), { mode: 'new', matchIds: [1] })).rejects.toThrow(/selection/i)
+    expect(channels.get('staff').history).toHaveLength(0)
+    expect(channels.get('public').history).toHaveLength(0)
+  })
+
+  it('never refreshes an earlier week while the next schedule is being prepared', async () => {
+    const payload = fakePayload()
+    vi.mocked(getPayload).mockResolvedValue(payload)
+    const id = snowflakeAt(Date.now() - 35 * 86400000)
+    channels.get('staff').history.push({ id, content: 'November' })
+    await payload.updateGlobal({ data: { schedulePost: { staffMessageIds: id, matchIds: '9' } } })
+    await refreshProductionSchedule()
+    expect(channels.get('staff').history).toEqual([{ id, content: 'November' }])
+    expect(channels.get('public').history).toHaveLength(0)
   })
 
   it('leaves one post in each channel when two writers overlap', async () => {

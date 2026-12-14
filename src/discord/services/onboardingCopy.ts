@@ -102,6 +102,19 @@ export function remapOnboarding(
   }
 }
 
+// Only duplicates referenced by onboarding matter. Never assign an arbitrary
+// role, or a same-named channel in the wrong category, on a regional server.
+export function onboardingIds(items: Iterable<{ name: string; id: string }>, names: string[]) {
+  const needed = new Set(names)
+  const result = new Map<string, string>()
+  for (const item of items) {
+    if (!needed.has(item.name)) continue
+    if (result.has(item.name)) throw new Error(`Multiple matches for "${item.name}" on the target. Give them unique names first.`)
+    result.set(item.name, item.id)
+  }
+  return result
+}
+
 export interface CopyOnboardingResult {
   ok: boolean
   error?: string
@@ -117,6 +130,7 @@ export async function copyOnboarding(targetGuildId: string): Promise<CopyOnboard
   if (targetGuildId === primaryGuildId) return { ok: false, error: 'Target cannot be the primary server' }
 
   const source: Guild = await client.guilds.fetch(primaryGuildId)
+  await Promise.all([source.channels.fetch(), source.roles.fetch()])
   const onboarding = await source.fetchOnboarding()
   const snapshot: SourceOnboarding = {
     enabled: onboarding.enabled,
@@ -140,19 +154,19 @@ export async function copyOnboarding(targetGuildId: string): Promise<CopyOnboard
   }
 
   const target: Guild = await client.guilds.fetch(targetGuildId)
-  await target.roles.fetch()
-  await target.channels.fetch()
-  await target.emojis.fetch()
-  const roleNameToId = new Map<string, string>()
-  target.roles.cache.forEach((r) => roleNameToId.set(r.name, r.id))
-  const channelNameToId = new Map<string, string>()
-  target.channels.cache.forEach((c) => { if (c) channelNameToId.set(c.name, c.id) })
-  const emojiNameToId = new Map<string, string>()
-  target.emojis.cache.forEach((e) => { if (e.name) emojiNameToId.set(e.name, e.id) })
-
-  const data = remapOnboarding(snapshot, roleNameToId, channelNameToId, emojiNameToId)
-
+  const [roles, channels, emojis] = await Promise.all([target.roles.fetch(), target.channels.fetch(), target.emojis.fetch()])
   try {
+    const options = snapshot.prompts.flatMap(p => p.options)
+    const roleIds = onboardingIds(roles.values(), options.flatMap(o => o.roleNames))
+    const channelIds = onboardingIds([...channels.values()].filter(c => c != null && c.type !== 4),
+      [...snapshot.defaultChannelNames, ...options.flatMap(o => o.channelNames)])
+    const emojiIds = onboardingIds([...emojis.values()].map(e => ({ name: e.name || '', id: e.id })),
+      options.flatMap(o => o.emojiId && o.emojiName ? [o.emojiName] : []))
+    const data = remapOnboarding(snapshot, roleIds, channelIds, emojiIds)
+    if (data.prompts.length !== snapshot.prompts.length || data.defaultChannels.length !== snapshot.defaultChannelNames.length ||
+        data.prompts.some((p, i) => p.options.length !== snapshot.prompts[i].options.length)) {
+      return { ok: false, error: 'Missing channels or roles would remove onboarding choices or defaults. Match the names on the target server first.' }
+    }
     await target.editOnboarding({
       enabled: data.enabled,
       mode: data.mode as any,

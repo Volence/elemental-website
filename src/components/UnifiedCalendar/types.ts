@@ -14,6 +14,7 @@ export interface CalendarItem {
   type: CalendarItemType
   title: string
   date: Date
+  dateOnly?: boolean
   dateEnd?: Date // For multi-day events
   department: Department
   status?: string

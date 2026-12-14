@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 
 interface LeagueData {
   id: number
@@ -12,6 +12,7 @@ interface LeagueData {
 }
 
 interface SyncResult {
+  lastSynced?: string
   success: boolean
   matchesUpdated?: number
   matchesCreated?: number
@@ -52,49 +53,35 @@ export function useFaceitSync({
   const [leagueData, setLeagueData] = useState<LeagueData | null>(null)
   const [lastSynced, setLastSynced] = useState<string | null>(null)
 
-  // Fetch league data when leagueId changes
+  const generation = useRef(0)
   useEffect(() => {
-    if (!leagueId) {
-      setLeagueData(null)
-      return
-    }
+    const version = ++generation.current
+    setLeagueData(null)
+    setLastSynced(null)
+    setMessage('')
+    setError(false)
+    setSyncing(false)
+    if (!leagueId) return
 
-    const fetchLeagueData = async () => {
-      try {
-        const res = await fetch(`/api/faceit-leagues/${leagueId}`)
-        if (!res.ok) throw new Error(`Failed to fetch league: ${res.status}`)
-        const data = await res.json()
-        setLeagueData(data)
-      } catch (err: any) {
-        setMessage(`Error loading league data: ${err.message}`)
+    fetch(`/api/faceit-leagues/${leagueId}`)
+      .then(res => {
+        if (!res.ok) throw new Error('Could not load league settings')
+        return res.json()
+      })
+      .then(data => { if (generation.current === version) setLeagueData(data) })
+      .catch(err => {
+        if (generation.current !== version) return
+        setMessage(err.message)
         setError(true)
-      }
+      })
+    if (teamId) {
+      fetch(`/api/faceit-seasons?where[team][equals]=${teamId}&where[faceitLeague][equals]=${leagueId}&where[isActive][equals]=true&limit=1&depth=0`)
+        .then(res => res.json())
+        .then(data => { if (generation.current === version) setLastSynced(data.docs?.[0]?.lastSynced ?? null) })
+        .catch(() => {}) // The timestamp is optional.
     }
-
-    fetchLeagueData()
-  }, [leagueId])
-
-  // Fetch last synced time
-  useEffect(() => {
-    if (!teamId) return
-
-    const fetchLastSynced = async () => {
-      try {
-        const response = await fetch(
-          `/api/faceit-seasons?where[team][equals]=${teamId}&where[isActive][equals]=true&limit=1`
-        )
-        const data = await response.json()
-
-        if (data.docs?.[0]?.lastSynced) {
-          setLastSynced(data.docs[0].lastSynced)
-        }
-      } catch (err) {
-        // Silent fail - last synced is not critical
-      }
-    }
-
-    fetchLastSynced()
-  }, [teamId])
+    return () => { ++generation.current }
+  }, [leagueId, teamId, faceitTeamId])
 
   // Sync function
   const sync = useCallback(async () => {
@@ -110,6 +97,7 @@ export function useFaceitSync({
       return
     }
 
+    const version = ++generation.current
     try {
       setSyncing(true)
       setMessage('Syncing with FaceIt API...')
@@ -129,21 +117,23 @@ export function useFaceitSync({
 
       const result: SyncResult = await response.json()
 
+      if (generation.current !== version) return
       if (result.success) {
         setMessage(
           `✓ Sync successful! Updated ${result.matchesUpdated || 0} matches, created ${result.matchesCreated || 0} new matches.`
         )
         setError(false)
-        setLastSynced(new Date().toISOString())
+        setLastSynced(result.lastSynced ?? null)
       } else {
         setMessage(`✗ Sync failed: ${result.error || 'Unknown error'}`)
         setError(true)
       }
     } catch (err: any) {
+      if (generation.current !== version) return
       setMessage(`✗ Error: ${err.message || 'Failed to sync'}`)
       setError(true)
     } finally {
-      setSyncing(false)
+      if (generation.current === version) setSyncing(false)
     }
   }, [teamId, faceitTeamId, leagueData])
 

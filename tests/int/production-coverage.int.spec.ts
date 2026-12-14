@@ -94,3 +94,11 @@ describe('computeCoverageStatus with name-only staff', () => {
     expect(computeCoverageStatus({ placeholderStaff: [{ role: 'observer', name: ' ' }] })).toBe('none')
   })
 })
+
+it('requires two distinct casters even if their signup or typed name is duplicated', () => {
+  const crew = { assignedObservers: [1], assignedProducers: [2] }
+  expect(computeCoverageStatus({ ...crew, assignedCasters: [{ user: 3 }, { user: 3 }] })).toBe('partial')
+  expect(computeCoverageStatus({ ...crew, placeholderStaff: [
+    { role: 'caster', name: 'Moss' }, { role: 'caster', name: ' moss ' },
+  ] })).toBe('partial')
+})

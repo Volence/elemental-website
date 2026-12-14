@@ -1,5 +1,8 @@
 'use client'
 
+import { ProductionWeekFilter, useProductionWeek } from './ProductionWeekFilter'
+import { useProductionMatches } from './useProductionMatches'
+import { ErrorState } from '@/admin-kit'
 import React, { useState, useEffect, useCallback } from 'react'
 import { Button, toast } from '@payloadcms/ui'
 import { AlertTriangle, CheckCircle, Clapperboard, ClipboardList, Eye, Lock, Megaphone, Mic, Send, Settings, Focus } from 'lucide-react'
@@ -17,12 +20,13 @@ interface PostInfo {
 }
 
 export function ScheduleBuilderView() {
-  const [matches, setMatches] = useState<Match[]>([])
-  const [loading, setLoading] = useState(true)
+  const { matches: upcoming, setMatches, loading, loadError, fetchMatches } = useProductionMatches<Match>({ covered: true })
+  const { week, setWeek, weeks, visible: matches } = useProductionWeek(upcoming)
   const [copiedInternal, setCopiedInternal] = useState(false)
   const [copiedPublic, setCopiedPublic] = useState(false)
   const [postInfo, setPostInfo] = useState<PostInfo | null>(null)
   const [postModalOpen, setPostModalOpen] = useState(false)
+  const [pending, setPending] = useState<number[]>([])
   const [posting, setPosting] = useState<'update' | 'new' | null>(null)
 
   const fetchPostInfo = useCallback(async () => {
@@ -37,37 +41,11 @@ export function ScheduleBuilderView() {
   }, [])
 
   useEffect(() => {
-    fetchMatches()
     fetchPostInfo()
   }, [fetchPostInfo])
 
-  const fetchMatches = async () => {
-    try {
-      setLoading(true)
-      const today = new Date()
-      today.setHours(0, 0, 0, 0)
-
-      // Fetch upcoming matches with at least partial coverage
-      const query = `/api/matches?where[date][greater_than_equal]=${today.toISOString()}&where[productionWorkflow.isArchived][not_equals]=true&where[status][not_equals]=complete&sort=date&limit=100&depth=2`
-
-      const response = await fetch(query)
-      const data = await response.json()
-
-      // Filter to only matches with partial or full coverage
-      const withCoverage = (data.docs || []).filter(
-        (m: Match) => m.productionWorkflow?.coverageStatus === 'partial' || m.productionWorkflow?.coverageStatus === 'full'
-      )
-
-      setMatches(withCoverage)
-    } catch (error) {
-      console.error('Error fetching matches:', error)
-      toast.error('Error fetching matches')
-    } finally {
-      setLoading(false)
-    }
-  }
-
   const toggleIncludeInSchedule = async (matchId: number, currentValue: boolean) => {
+    setPending(ids => [...ids, matchId])
     try {
       const match = matches.find(m => m.id === matchId)
       if (!match) return
@@ -91,37 +69,35 @@ export function ScheduleBuilderView() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ matchId, include: !currentValue }),
+        body: JSON.stringify({ matchId, include: !currentValue, slotTime: match.date }),
       })
       if (!res.ok) {
         const body = await res.json().catch(() => null)
+        if (res.status === 409) await fetchMatches()
         toast.error(body?.message || `Could not update the schedule (${res.status})`)
         return
       }
 
-      // Update local state
-      setMatches((prev) => prev.map(m =>
-        m.id === matchId
-          ? {
-              ...m,
-              isTournamentSlot: !currentValue ? false : m.isTournamentSlot,
-              productionWorkflow: {
-                ...m.productionWorkflow!,
-                includeInSchedule: !currentValue
-              }
-            }
-          : m
-      ))
+      // Refresh names and roles from the saved match before previewing a post.
+      const updated = await res.json()
+      setMatches(prev => prev.map(m => m.id === matchId ? updated : m))
 
       toast.success(!currentValue ? 'Added to schedule' : 'Removed from schedule')
     } catch (error) {
       console.error('Error updating match:', error)
       toast.error('Error updating match')
+    } finally {
+      setPending(ids => ids.filter(id => id !== matchId))
     }
   }
 
-  const copyToClipboard = (text: string, type: 'internal' | 'public') => {
-    navigator.clipboard.writeText(text)
+  const copyToClipboard = async (text: string, type: 'internal' | 'public') => {
+    try {
+      await navigator.clipboard.writeText(text)
+    } catch {
+      toast.error('Could not access the clipboard. Select and copy the preview text instead.')
+      return
+    }
     if (type === 'internal') {
       setCopiedInternal(true)
       setTimeout(() => setCopiedInternal(false), 2000)
@@ -139,9 +115,15 @@ export function ScheduleBuilderView() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ mode }),
+        body: JSON.stringify({ mode, matchIds }),
       })
       const data = await res.json().catch(() => ({}))
+      if (res.status === 409) {
+        setPostModalOpen(false)
+        toast.error('Selection changed. Review the refreshed matches before posting.')
+        await Promise.all([fetchMatches(), fetchPostInfo()])
+        return
+      }
       if (!res.ok) throw new Error(data.message || 'Failed to post')
       toast.success(data.updated ? 'Discord schedule updated' : 'Schedule posted to Discord')
       setPostModalOpen(false)
@@ -153,7 +135,9 @@ export function ScheduleBuilderView() {
     }
   }
 
-  const selectedCount = matches.filter(m => m.productionWorkflow?.includeInSchedule).length
+  const matchIds = matches.filter(m => m.productionWorkflow?.includeInSchedule).map(m => m.id)
+  const selectedCount = matchIds.length
+  const outsideWeek = upcoming.filter(m => m.productionWorkflow?.includeInSchedule).length - selectedCount
   const staffPreview = formatStaffSchedule(matches, { mentionStyle: 'preview' })
   const publicPreview = formatPublicSchedule(matches)
   const channelsConfigured = !!postInfo && (postInfo.channels.staff || postInfo.channels.public)
@@ -161,6 +145,7 @@ export function ScheduleBuilderView() {
   // messages, so this week's schedule goes out fresh (the bot also does this from Monday 10:00 ET).
   const hasPost = !!postInfo?.posted && !postInfo.posted.fromEarlierWeek
 
+  if (loadError) return <ErrorState message="Could not load upcoming matches." onRetry={fetchMatches} />
   if (loading) {
     return <div className="production-dashboard__loading">Loading matches...</div>
   }
@@ -193,6 +178,11 @@ export function ScheduleBuilderView() {
         </div>
       </div>
 
+      <ProductionWeekFilter week={week} weeks={weeks} setWeek={setWeek} />
+      {outsideWeek > 0 && <p role="status" className="schedule-builder__post-note">
+        {outsideWeek} selected outside this week. Only matches in the preview will be copied or posted.
+      </p>}
+
       {matches.length === 0 ? (
         <div className="production-dashboard__empty">
           <p>No matches with coverage found.</p>
@@ -203,7 +193,7 @@ export function ScheduleBuilderView() {
           <div className="schedule-builder__matches">
             <h3>Available Matches</h3>
             <p className="schedule-builder__instruction">
-              <CheckCircle size={12} /> Check matches to include in this week&apos;s broadcast schedule
+              <CheckCircle size={12} /> Check matches to include in the broadcast preview
             </p>
 
             <div className="schedule-builder__match-list">
@@ -221,6 +211,7 @@ export function ScheduleBuilderView() {
                       <input
                         type="checkbox"
                         checked={isSelected}
+                        disabled={pending.includes(match.id) || !!posting}
                         onChange={() => toggleIncludeInSchedule(match.id, isSelected)}
                         className="schedule-builder__checkbox"
                       />
@@ -233,6 +224,7 @@ export function ScheduleBuilderView() {
                         </div>
                         <div className="schedule-builder__match-meta">
                           <span>{new Date(match.date).toLocaleString()}</span>
+                          {pending.includes(match.id) && <span role="status">Saving…</span>}
                           <span>
                             {pw.assignedObservers?.length ? <><Eye size={14} />×{pw.assignedObservers.length}</> : ''}{' '}
                             {pw.assignedProducers?.length ? <><Clapperboard size={14} />×{pw.assignedProducers.length}</> : ''}{' '}
@@ -258,7 +250,7 @@ export function ScheduleBuilderView() {
                 ) : hasPost ? (
                   <span className="schedule-builder__post-note">
                     <CheckCircle size={12} /> Posted {postInfo!.posted!.at ? formatRelative(postInfo!.posted!.at) : ''}
-                    {postInfo!.posted!.by ? ` by ${postInfo!.posted!.by}` : ''}. Edits update Discord automatically.
+                    {postInfo!.posted!.by ? ` by ${postInfo!.posted!.by}` : ''}. Post again to add matches. Assignment and time changes update automatically.
                   </span>
                 ) : postInfo?.posted?.fromEarlierWeek ? (
                   <span className="schedule-builder__post-note">
@@ -272,7 +264,7 @@ export function ScheduleBuilderView() {
               </div>
               <Button
                 onClick={() => setPostModalOpen(true)}
-                disabled={selectedCount === 0 || !channelsConfigured}
+                disabled={selectedCount === 0 || !channelsConfigured || pending.length > 0}
                 buttonStyle="primary"
               >
                 <Send size={14} /> Post to Discord
@@ -284,13 +276,13 @@ export function ScheduleBuilderView() {
                 <h4><Lock size={14} /> Internal (Staff Channel)</h4>
                 <Button
                   onClick={() => copyToClipboard(staffPreview, 'internal')}
-                  disabled={selectedCount === 0}
+                  disabled={selectedCount === 0 || pending.length > 0}
                   buttonStyle="secondary"
                 >
                   {copiedInternal ? '✓ Copied!' : <><ClipboardList size={14} /> Copy</>}
                 </Button>
               </div>
-              <pre className="schedule-builder__preview">{staffPreview}</pre>
+              <pre tabIndex={0} aria-label="Staff schedule preview" className="schedule-builder__preview">{staffPreview}</pre>
             </div>
 
             <div className="schedule-builder__preview-section">
@@ -298,13 +290,13 @@ export function ScheduleBuilderView() {
                 <h4><Megaphone size={14} /> Public (Announcements)</h4>
                 <Button
                   onClick={() => copyToClipboard(publicPreview, 'public')}
-                  disabled={selectedCount === 0}
+                  disabled={selectedCount === 0 || pending.length > 0}
                   buttonStyle="secondary"
                 >
                   {copiedPublic ? '✓ Copied!' : <><ClipboardList size={14} /> Copy</>}
                 </Button>
               </div>
-              <pre className="schedule-builder__preview">{publicPreview}</pre>
+              <pre tabIndex={0} aria-label="Public schedule preview" className="schedule-builder__preview">{publicPreview}</pre>
             </div>
           </div>
         </div>
@@ -335,6 +327,9 @@ export function ScheduleBuilderView() {
           {[postInfo?.channels.staff && 'the staff channel', postInfo?.channels.public && 'the announcements channel'].filter(Boolean).join(' and ')}.
           Staff names in the internal post become real pings for anyone with a linked Discord account.
         </p>
+        {hasPost && outsideWeek > 0 && (
+          <p>Updating the current post replaces its match list with this preview. Matches outside this week will be omitted.</p>
+        )}
         {hasPost ? (
           <p>
             <strong>Update current post</strong> edits the messages already in Discord. <strong>Start a new week</strong> leaves them

@@ -1,3 +1,4 @@
+import { matchRegionOptions } from '@/utilities/matchSearch'
 import { REST, Routes } from 'discord.js'
 import { PUG_REGIONS } from '@/pug/types'
 import { SlashCommandBuilder } from '@discordjs/builders'
@@ -57,6 +58,7 @@ export function buildCommands() {
           .addStringOption((option) =>
             option
               .setName('season')
+              .setMaxLength(150)
               .setDescription('Season to show (default: current season, use "all" for all seasons)')
               .setRequired(false),
           ),
@@ -77,7 +79,7 @@ export function buildCommands() {
     // Schedule poll command - links to the schedule builder page
     new SlashCommandBuilder()
       .setName('schedulepoll')
-      .setDescription('Open the schedule builder for your team'),
+      .setDescription('Share your team’s availability link in its availability thread'),
 
     // Thread Keep-Alive command
     new SlashCommandBuilder()
@@ -141,12 +143,7 @@ export function buildCommands() {
           .setName('region')
           .setDescription('Region to show matches for')
           .setRequired(true)
-          .addChoices(
-            { name: 'NA', value: 'NA' },
-            { name: 'EMEA', value: 'EMEA' },
-            { name: 'SA', value: 'SA' },
-            { name: 'OCE', value: 'OCE' },
-          ),
+          .addChoices(...matchRegionOptions.map(({ label, value }) => ({ name: label, value }))),
       ),
 
     // Daily results command (sync + format results)
@@ -158,18 +155,13 @@ export function buildCommands() {
           .setName('region')
           .setDescription('Region to show results for')
           .setRequired(true)
-          .addChoices(
-            { name: 'NA', value: 'NA' },
-            { name: 'EMEA', value: 'EMEA' },
-            { name: 'SA', value: 'SA' },
-            { name: 'OCE', value: 'OCE' },
-          ),
+          .addChoices(...matchRegionOptions.map(({ label, value }) => ({ name: label, value }))),
       ),
 
     // Availability calendar command
     new SlashCommandBuilder()
       .setName('availability')
-      .setDescription('Get the link to fill in your availability'),
+      .setDescription('Show your team’s open availability calendar in its availability thread'),
 
     // PUG (Pick-Up Game) commands
     new SlashCommandBuilder()
@@ -253,10 +245,10 @@ export async function registerCommandsForGuild(
   if (!token || !clientId) {
     return { guildId, ok: false, error: 'DISCORD_BOT_TOKEN/DISCORD_CLIENT_ID not configured' }
   }
-  const rest = new REST({ version: '10' }).setToken(token)
-  const full = buildCommands()
-  const body = which === 'region' ? regionCommandSet(full as Array<{ name: string }>) : full
   try {
+    const rest = new REST({ version: '10' }).setToken(token)
+    const full = buildCommands()
+    const body = which === 'region' && guildId !== process.env.DISCORD_GUILD_ID ? regionCommandSet(full) : full
     await rest.put(Routes.applicationGuildCommands(clientId, guildId), { body })
     return { guildId, ok: true }
   } catch (e: any) {
@@ -264,17 +256,18 @@ export async function registerCommandsForGuild(
   }
 }
 
-export async function registerCommands(payloadArg?: any): Promise<void> {
+export async function registerCommands(payloadArg?: any): Promise<GuildRegisterResult[]> {
   const token = process.env.DISCORD_BOT_TOKEN
   const clientId = process.env.DISCORD_CLIENT_ID
   const primaryGuildId = process.env.DISCORD_GUILD_ID
 
   if (!token || !clientId || !primaryGuildId) {
-    return
+    return []
   }
 
   // Primary hub: the full command set (unchanged behavior).
   const primary = await registerCommandsForGuild(primaryGuildId, 'primary')
+  const results = [primary]
   if (!primary.ok) {
     console.error('❌ Failed to register primary commands:', primary.error)
   }
@@ -286,11 +279,13 @@ export async function registerCommands(payloadArg?: any): Promise<void> {
     const { docs } = await payload.find({
       collection: 'discord-servers',
       where: { active: { equals: true }, isPrimary: { equals: false } },
-      limit: 200,
+      pagination: false,
       depth: 0,
     })
     for (const s of docs as Array<{ guildId: string; label?: string }>) {
+      if (results.some(r => r.guildId === s.guildId)) continue
       const r = await registerCommandsForGuild(s.guildId, 'region')
+      results.push(r)
       if (r.ok) {
         console.log(`✅ Registered region commands to ${s.label ?? s.guildId} (${s.guildId})`)
       } else {
@@ -299,5 +294,7 @@ export async function registerCommands(payloadArg?: any): Promise<void> {
     }
   } catch (e) {
     console.warn('Region command registration skipped (registry unavailable):', (e as Error).message)
+    results.push({ guildId: 'registry', ok: false, error: 'Region server list unavailable' })
   }
+  return results
 }

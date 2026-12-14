@@ -262,58 +262,31 @@ async function getMemberRoleLabels(
 }
 
 export async function handlePollClose(interaction: ButtonInteraction): Promise<void> {
-  const messageId = interaction.message.id
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral })
   const channel = interaction.channel
-
-  if (!channel) {
-    await interaction.reply({
-      content: 'Could not find the channel.',
-      flags: MessageFlags.Ephemeral,
-    })
+  if (!channel || !('messages' in channel) || !('endPoll' in channel.messages)) {
+    await interaction.editReply('Could not access this poll. Check the channel and try again.')
+    return
+  }
+  try {
+    await channel.messages.endPoll(interaction.message.id)
+  } catch (error) {
+    console.error('Failed to close poll:', error)
+    await interaction.editReply('Could not close the poll. It may already be closed or expired.')
     return
   }
 
-  try {
-    // End the poll using the channel's messages manager
-    if ('messages' in channel && 'endPoll' in channel.messages) {
-      await (channel.messages as any).endPoll(messageId)
+  // Closing succeeded even if the old controls can no longer be edited.
+  await interaction.editReply('✅ Poll has been closed.')
+  const components = interaction.message.components.map(row => row.toJSON())
+  for (const row of components) {
+    if (row.type !== 1) continue
+    for (const button of row.components) {
+      if (button.type === 2 && 'custom_id' in button && button.custom_id === 'poll_close') button.disabled = true
     }
-    await interaction.reply({
-      content: '✅ Poll has been closed.',
-      flags: MessageFlags.Ephemeral,
-    })
-
-    // Disable the close button
-    if (interaction.message.components && interaction.message.components.length > 0) {
-      const row = interaction.message.components[0] as any
-      if (row.components && row.components.length > 0) {
-        const buttonComponents = [ButtonBuilder.from(row.components[0]).setDisabled(true)]
-        if (row.components[1]) {
-          buttonComponents.push(ButtonBuilder.from(row.components[1]))
-        }
-        if (row.components[2]) {
-          buttonComponents.push(ButtonBuilder.from(row.components[2]))
-        }
-
-        const updatedButtons = new ActionRowBuilder<ButtonBuilder>().addComponents(
-          ...buttonComponents,
-        )
-
-        // Preserve second row if it exists
-        const allComponents: any[] = [updatedButtons]
-        if (interaction.message.components.length > 1) {
-          allComponents.push(interaction.message.components[1])
-        }
-
-        await interaction.message.edit({ components: allComponents })
-      }
-    }
-  } catch (error) {
-    console.error('Failed to close poll:', error)
-    await interaction.reply({
-      content: 'Failed to close the poll. It may already be closed or expired.',
-      flags: MessageFlags.Ephemeral,
-    })
+  }
+  if (components.length) {
+    await interaction.message.edit({ components }).catch(error => console.warn('Could not disable poll controls:', error))
   }
 }
 
@@ -947,25 +920,8 @@ export async function togglePollNotifications(interaction: ButtonInteraction): P
 
   const isNowEnabled = notification.enabledUsers.has(userId)
 
-  // Update button label based on whether anyone has notifications enabled
-  const hasAnyEnabled = notification.enabledUsers.size > 0
-  const buttonRow = interaction.message.components[1] as any
-  if (buttonRow && buttonRow.components) {
-    const updatedComponents = buttonRow.components.map((btn: any) => {
-      if (btn.customId === 'poll_notify_toggle') {
-        return ButtonBuilder.from(btn).setLabel(
-          hasAnyEnabled ? '🔕 Stop Notifications' : '🔔 Notify on Vote',
-        )
-      }
-      return btn
-    })
-    const updatedRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
-      ...(updatedComponents as ButtonBuilder[]),
-    )
-    const allComponents = [interaction.message.components[0], updatedRow]
-    await interaction.message.edit({ components: allComponents as any })
-  }
-
+  // Subscriptions are per user. Changing the public label to "Stop" for
+  // everyone made the next user subscribe when they intended to opt out.
   await interaction.reply({
     content: isNowEnabled
       ? "✅ Vote notifications enabled. I'll DM you when votes change."

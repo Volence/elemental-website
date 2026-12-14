@@ -125,7 +125,7 @@ export async function getStreams(userLogins: string[]): Promise<any[]> {
   if (userLogins.length === 0) return []
 
   const token = await getTwitchAccessToken()
-  if (!token) return []
+  if (!token) throw new Error('Twitch authorization failed')
 
   const clientId = process.env.TWITCH_CLIENT_ID!
 
@@ -136,27 +136,20 @@ export async function getStreams(userLogins: string[]): Promise<any[]> {
   for (let i = 0; i < userLogins.length; i += BATCH_SIZE) {
     const batch = userLogins.slice(i, i + BATCH_SIZE)
     const url = new URL('https://api.twitch.tv/helix/streams')
+    url.searchParams.set('first', '100')
     batch.forEach(login => url.searchParams.append('user_login', login))
 
-    try {
-      const response = await fetch(url.toString(), {
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Client-Id': clientId,
-        },
-        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-      })
-
-      if (!response.ok) {
-        console.error('[Twitch] Failed to get streams:', response.status)
-        continue
-      }
-
-      const data = await response.json()
-      if (data.data) allStreams.push(...data.data)
-    } catch (error) {
-      console.error('[Twitch] Error fetching streams batch:', error)
+    const response = await fetch(url.toString(), {
+      headers: { Authorization: `Bearer ${token}`, 'Client-Id': clientId },
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    })
+    if (!response.ok) {
+      if (response.status === 401) cachedToken = null
+      throw new Error(`Twitch streams request failed (${response.status})`)
     }
+    const data = await response.json()
+    if (!Array.isArray(data?.data)) throw new Error('Invalid Twitch streams response')
+    allStreams.push(...data.data)
   }
 
   return allStreams

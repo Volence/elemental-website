@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { ensureDiscordClient } from '@/discord/bot'
-import { ChannelType, PermissionFlagsBits } from 'discord.js'
+import { withKeyedLock } from '@/utilities/keyedLock'
+import { creationProgress, CreationConflict } from '@/discord/services/creationProgress'
+import { ChannelType, PermissionFlagsBits, type Role } from 'discord.js'
 import { getPayload } from 'payload'
 import configPromise from '@payload-config'
 import { authenticateRequest, requireAdmin } from '@/utilities/apiAuth'
@@ -149,252 +151,203 @@ export async function POST(req: NextRequest) {
       throw e
     }
 
-    if (!teamId) {
+    if (!Number.isSafeInteger(Number(teamId)) || Number(teamId) <= 0) {
       return NextResponse.json({ error: 'teamId is required' }, { status: 400 })
     }
 
-    const teamEmoji = emoji || '⚡'
-
-    // 1. Fetch team data
-    const payload = await getPayload({ config: configPromise })
-    const team = await payload.findByID({ collection: 'teams', id: teamId, depth: 0 })
-    if (!team) {
-      return NextResponse.json({ error: 'Team not found' }, { status: 404 })
+    if (emoji != null && typeof emoji !== 'string') {
+      return NextResponse.json({ error: 'Invalid category emoji' }, { status: 400 })
     }
-
-    const teamName = team.name
-    const primaryColor = team.brandingPrimary || '#888888'
-    const accessColor = lightenColor(primaryColor, 0.2)
-
-    const guild = await client.guilds.fetch(guildId)
-    if (!guild) {
-      return NextResponse.json({ error: 'Guild not found' }, { status: 404 })
-    }
-
-    // 2. Create roles
-    console.log(`[Provision] Creating roles for team "${teamName}"...`)
-
-    const teamRole = await guild.roles.create({
-      name: `Team ${teamName}`,
-      color: hexToInt(primaryColor),
-      reason: `Provisioned via ELMT Admin for team: ${teamName}`,
-    })
-    await new Promise(r => setTimeout(r, 500))
-
-    const accessRole = await guild.roles.create({
-      name: `${teamName} Access`,
-      color: hexToInt(accessColor),
-      reason: `Provisioned via ELMT Admin for team: ${teamName}`,
-    })
-    await new Promise(r => setTimeout(r, 500))
-
-    console.log(`[Provision] Roles created: ${teamRole.name} (${teamRole.id}), ${accessRole.name} (${accessRole.id})`)
-
-    // 3. Resolve shared roles by exact name
-    await guild.roles.fetch()
-    const sharedRoles = SHARED_ROLE_NAMES.map(name => {
-      const role = guild.roles.cache.find(r => r.name === name)
-      if (role) {
-        console.log(`[Provision] Found shared role: ${name} (${role.id})`)
-      } else {
-        console.warn(`[Provision] Shared role not found: "${name}" - skipping`)
-      }
-      return role
-    }).filter(Boolean)
-
-    // 4. Create category with base permissions
-    //    @everyone:    deny ViewChannel (makes category private)
-    //    Team role:    allow View, Send, Connect, threads
-    //    Access role:  allow View, Send, Connect, threads
-    //    Shared roles: allow Send, Connect, threads (NOT View)
-    const categoryName = `${teamEmoji}|====== T. ${teamName} ======|${teamEmoji}`
-
-    const categoryPerms: any[] = [
-      {
-        id: guild.roles.everyone.id,
-        type: 0,
-        deny: [PermissionFlagsBits.ViewChannel],
-      },
-      {
-        id: teamRole.id,
-        type: 0,
-        allow: [
-          PermissionFlagsBits.ViewChannel,
-          PermissionFlagsBits.SendMessages,
-          PermissionFlagsBits.SendMessagesInThreads,
-          PermissionFlagsBits.CreatePublicThreads,
-          PermissionFlagsBits.ReadMessageHistory,
-          PermissionFlagsBits.Connect,
-          PermissionFlagsBits.Speak,
-        ],
-      },
-      {
-        id: accessRole.id,
-        type: 0,
-        allow: [
-          PermissionFlagsBits.ViewChannel,
-          PermissionFlagsBits.SendMessages,
-          PermissionFlagsBits.SendMessagesInThreads,
-          PermissionFlagsBits.CreatePublicThreads,
-          PermissionFlagsBits.ReadMessageHistory,
-          PermissionFlagsBits.Connect,
-          PermissionFlagsBits.Speak,
-        ],
-      },
-    ]
-
-    // Shared roles: Send + Connect (NOT View - view is tied to Team/Access assignment)
-    for (const role of sharedRoles) {
-      categoryPerms.push({
-        id: role!.id,
-        type: 0,
-        allow: [
-          PermissionFlagsBits.SendMessages,
-          PermissionFlagsBits.SendMessagesInThreads,
-          PermissionFlagsBits.CreatePublicThreads,
-          PermissionFlagsBits.Connect,
-          PermissionFlagsBits.Speak,
-        ],
-      })
-    }
-
-    const category = await guild.channels.create({
-      name: categoryName,
-      type: ChannelType.GuildCategory,
-      permissionOverwrites: categoryPerms,
-      reason: `Provisioned via ELMT Admin for team: ${teamName}`,
-    })
-    await new Promise(r => setTimeout(r, 500))
-
-    console.log(`[Provision] Category created: ${category.name} (${category.id})`)
-
-    // 5. Create channels under the category
-    //    Channels inherit category permissions by default.
-    //    We only apply per-channel EXCEPTIONS where they differ.
-    const createdChannels: Array<{ id: string; name: string; type: number }> = []
-    const forumThreadIds: Record<string, string> = {}
-
-    for (let i = 0; i < CHANNEL_DEFS.length; i++) {
-      const def = CHANNEL_DEFS[i]
-      const channelName = def.nameTemplate(teamName)
-
-      // Create the channel inheriting category perms
-      const channel = await guild.channels.create({
-        name: channelName,
-        type: def.type as ChannelType.GuildText,
-        parent: category.id,
-        reason: `Provisioned via ELMT Admin for team: ${teamName}`,
-      })
-
-      // Apply per-channel permission exceptions (deny overrides on specific roles)
-      if (def.exceptions) {
-        if (def.exceptions.team) {
-          const denyMap: Record<string, boolean> = {}
-          for (const perm of def.exceptions.team.deny) {
-            const permName = Object.entries(PermissionFlagsBits).find(([, v]) => v === perm)?.[0]
-            if (permName) denyMap[permName] = false
-          }
-          await channel.permissionOverwrites.edit(teamRole.id, denyMap)
-          await new Promise(r => setTimeout(r, 300))
-        }
-
-        if (def.exceptions.access) {
-          const denyMap: Record<string, boolean> = {}
-          for (const perm of def.exceptions.access.deny) {
-            const permName = Object.entries(PermissionFlagsBits).find(([, v]) => v === perm)?.[0]
-            if (permName) denyMap[permName] = false
-          }
-          await channel.permissionOverwrites.edit(accessRole.id, denyMap)
-          await new Promise(r => setTimeout(r, 300))
-        }
-      }
-
-      createdChannels.push({ id: channel.id, name: channel.name, type: channel.type })
-      console.log(`[Provision] Channel created: ${channel.name} (${channel.id})${def.exceptions ? ' (with exceptions)' : ''}`)
-
-      // 6. Create default forum posts if this is a forum channel
-      if (def.forumPosts && (def.type === ChannelType.GuildForum)) {
-        const postNames = def.forumPosts(teamName)
-        for (const postName of postNames) {
-          try {
-            const thread = await (channel as any).threads.create({
-              name: postName,
-              message: { content: `${postName} - created automatically during team provisioning.` },
-              reason: `Default forum post for team: ${teamName}`,
-            })
-
-            // Map specific posts to team thread ID fields
-            const nameLower = postName.toLowerCase()
-            if (nameLower.includes('availability')) {
-              forumThreadIds.availabilityThreadId = thread.id
-            } else if (nameLower.includes('calendar')) {
-              forumThreadIds.calendarThreadId = thread.id
-            } else if (nameLower.includes('schedule')) {
-              forumThreadIds.scheduleThreadId = thread.id
-            } else if (nameLower.includes('scrim codes')) {
-              forumThreadIds.scrimCodesThreadId = thread.id
-            }
-
-            console.log(`[Provision] Forum post created: ${postName} (${thread.id})`)
-            await new Promise(r => setTimeout(r, 500))
-          } catch (err) {
-            console.error(`[Provision] Failed to create forum post "${postName}":`, err)
-          }
-        }
-      }
-
-      // Rate limit protection
-      await new Promise(r => setTimeout(r, 500))
-    }
-
-    // 7. Save everything back to the team record
-    const updateData: Record<string, any> = {
-      discordTeamRoleId: teamRole.id,
-      discordAccessRoleId: accessRole.id,
-      discordCategoryId: category.id,
-      discordProvisioned: true,
-      discordEmoji: teamEmoji,
-    }
-
-    // Save forum thread IDs to discordThreads group
-    if (Object.keys(forumThreadIds).length > 0) {
-      updateData.discordThreads = {
-        ...(team.discordThreads as any || {}),
-        ...forumThreadIds,
-      }
-    }
-
-    await payload.update({
-      collection: 'teams',
-      id: teamId,
-      data: updateData,
-      context: { skipDiscordUpdate: true }, // Don't trigger team card refresh
-    })
-
-    console.log(`[Provision] Team record updated with Discord IDs`)
-
+    return await withKeyedLock(`provision:${Number(teamId)}`, () =>
+      provisionTeam(client, guildId, Number(teamId), emoji?.trim() || '⚡'))
+  } catch (error) {
+    const conflict = error instanceof CreationConflict
+    const message = (error as Error).message
     return NextResponse.json({
-      success: true,
-      team: { id: teamId, name: teamName },
-      roles: {
-        team: { id: teamRole.id, name: teamRole.name, color: primaryColor },
-        access: { id: accessRole.id, name: accessRole.name, color: accessColor },
-      },
-      category: { id: category.id, name: category.name },
-      channels: createdChannels,
-      forumThreadIds,
-      sharedRolesApplied: sharedRoles.map(r => r!.name),
-      colorInfo: {
-        primary: primaryColor,
-        accessColor,
-        note: 'To set gradient colors in Discord: Server Settings → Roles → select role → Role Styles → Gradient',
-      },
-    })
-  } catch (error: any) {
-    console.error('[Provision] Error:', error)
-    return NextResponse.json(
-      { error: error.message || 'Internal server error' },
-      { status: 500 },
-    )
+      error: conflict ? message : `Setup incomplete. ${message} Retry with the same team and server to resume.`,
+    }, { status: conflict ? 409 : 502 })
   }
+}
+
+async function provisionTeam(
+  client: NonNullable<Awaited<ReturnType<typeof ensureDiscordClient>>>, guildId: string, teamId: number, teamEmoji: string,
+) {
+  // 1. Fetch team data
+  const payload = await getPayload({ config: configPromise })
+  const team = await payload.findByID({ collection: 'teams', id: teamId, depth: 0 })
+  if (!team) {
+    return NextResponse.json({ error: 'Team not found' }, { status: 404 })
+  }
+
+  if (team.discordProvisioned || team.discordTeamRoleId || team.discordAccessRoleId || team.discordCategoryId ||
+      Object.values(team.discordThreads || {}).some(Boolean)) {
+    throw new CreationConflict('This team already has Discord links. Review them in Teams before provisioning.')
+  }
+  const teamName = team.name.trim()
+  const primaryColor = team.brandingPrimary || ''
+  const categoryName = `${teamEmoji}|====== T. ${teamName} ======|${teamEmoji}`
+  if (!teamName || categoryName.length > 100 || !/^#?[0-9a-f]{6}$/i.test(primaryColor)) {
+    return NextResponse.json({ error: 'Use a six-digit team color and a category name of 1–100 characters.' }, { status: 400 })
+  }
+  const accessColor = lightenColor(primaryColor, 0.2)
+  const guild = await client.guilds.fetch(guildId)
+  const [roles, channels] = await Promise.all([guild.roles.fetch(), guild.channels.fetch()])
+  const progress = await creationProgress(payload, `discord-provision:${teamId}`, { guildId, categoryName, primaryColor })
+  const reason = `Provisioned via ELMT Admin for team: ${teamName}`
+  const teamRoleName = `Team ${teamName}`
+  const accessRoleName = `${teamName} Access`
+  if (roles.some(r => [teamRoleName, accessRoleName].includes(r.name) && !Object.values(progress.ids).includes(r.id)) ||
+      channels.some(c => c?.type === ChannelType.GuildCategory && c.name === categoryName && c.id !== progress.ids.category)) {
+    throw new CreationConflict('Matching roles or a category already exist in Discord. Check the server before creating duplicates.')
+  }
+  const sharedRoles = SHARED_ROLE_NAMES.flatMap(name => {
+    const matches = [...roles.values()].filter(role => role.name === name)
+    if (matches.length > 1) throw new CreationConflict(`More than one role is named "${name}". Choose unique names first.`)
+    return matches
+  })
+  const createRole = (key: string, name: string, color: string) =>
+    progress.step<Role>(key, id => roles.get(id)?.name === name ? roles.get(id) : null,
+      () => guild.roles.create({ name, color: hexToInt(color), reason }))
+  const teamRole = await createRole('team', teamRoleName, primaryColor)
+  const accessRole = await createRole('access', accessRoleName, accessColor)
+
+  // 4. Create category with base permissions
+  //    @everyone:    deny ViewChannel (makes category private)
+  //    Team role:    allow View, Send, Connect, threads
+  //    Access role:  allow View, Send, Connect, threads
+  //    Shared roles: allow Send, Connect, threads (NOT View)
+  const categoryPerms: Array<{ id: string; type: 0; allow?: bigint[]; deny?: bigint[] }> = [
+    {
+      id: guild.roles.everyone.id,
+      type: 0,
+      deny: [PermissionFlagsBits.ViewChannel],
+    },
+    {
+      id: teamRole.id,
+      type: 0,
+      allow: [
+        PermissionFlagsBits.ViewChannel,
+        PermissionFlagsBits.SendMessages,
+        PermissionFlagsBits.SendMessagesInThreads,
+        PermissionFlagsBits.CreatePublicThreads,
+        PermissionFlagsBits.ReadMessageHistory,
+        PermissionFlagsBits.Connect,
+        PermissionFlagsBits.Speak,
+      ],
+    },
+    {
+      id: accessRole.id,
+      type: 0,
+      allow: [
+        PermissionFlagsBits.ViewChannel,
+        PermissionFlagsBits.SendMessages,
+        PermissionFlagsBits.SendMessagesInThreads,
+        PermissionFlagsBits.CreatePublicThreads,
+        PermissionFlagsBits.ReadMessageHistory,
+        PermissionFlagsBits.Connect,
+        PermissionFlagsBits.Speak,
+      ],
+    },
+  ]
+
+  // Shared roles: Send + Connect (NOT View - view is tied to Team/Access assignment)
+  for (const role of sharedRoles) {
+    categoryPerms.push({
+      id: role.id,
+      type: 0,
+      allow: [
+        PermissionFlagsBits.SendMessages,
+        PermissionFlagsBits.SendMessagesInThreads,
+        PermissionFlagsBits.CreatePublicThreads,
+        PermissionFlagsBits.Connect,
+        PermissionFlagsBits.Speak,
+      ],
+    })
+  }
+
+  const category = await progress.step('category', id => {
+    const found = channels.get(id)
+    return found?.type === ChannelType.GuildCategory && found.name === categoryName ? found : null
+  }, () => guild.channels.create({ name: categoryName, type: ChannelType.GuildCategory, permissionOverwrites: categoryPerms, reason }))
+
+  const createdChannels: Array<{ id: string; name: string; type: number }> = []
+  const forumThreadIds: Record<string, string> = {}
+  const fields: Record<string, string> = {
+    Availability: 'availabilityThreadId', Calendar: 'calendarThreadId',
+    Schedule: 'scheduleThreadId', 'Scrim Codes': 'scrimCodesThreadId',
+  }
+  for (const [index, def] of CHANNEL_DEFS.entries()) {
+    const channelName = def.nameTemplate(teamName)
+    // Apply exceptions in the creation request, so private rooms are never briefly visible.
+    const overwrites = categoryPerms.map(rule => {
+      const exception = rule.id === teamRole.id ? def.exceptions?.team
+        : rule.id === accessRole.id ? def.exceptions?.access : null
+      if (!exception) return rule
+      return { ...rule, deny: exception.deny, allow: rule.allow?.filter(flag => !exception.deny.includes(flag)) }
+    })
+    const channel = await progress.step(`channel-${index}`, id => {
+      const found = channels.get(id)
+      return found?.type === def.type && found.parentId === category.id ? found : null
+    }, () => guild.channels.create({
+      name: channelName, type: def.type as ChannelType.GuildText, parent: category.id,
+      permissionOverwrites: def.exceptions ? overwrites : undefined, reason,
+    }))
+    createdChannels.push({ id: channel.id, name: channel.name, type: channel.type })
+    if (channel.type !== ChannelType.GuildForum || !def.forumPosts) continue
+    for (const postName of def.forumPosts(teamName)) {
+      const label = postName.slice(teamName.length + 1)
+      const thread = await progress.step(label, async id => {
+        const found = await guild.channels.fetch(id, { force: true })
+        return found?.isThread() && found.parentId === channel.id ? found : null
+      }, () => channel.threads.create({
+        name: postName, message: { content: `${postName} - created automatically during team provisioning.`, allowedMentions: { parse: [] } }, reason,
+      }))
+      if (fields[label]) forumThreadIds[fields[label]] = thread.id
+    }
+  }
+
+  // 7. Save everything back to the team record
+  const updateData: Record<string, any> = {
+    discordTeamRoleId: teamRole.id,
+    discordAccessRoleId: accessRole.id,
+    discordCategoryId: category.id,
+    discordProvisioned: true,
+    discordEmoji: teamEmoji,
+  }
+
+  // Save forum thread IDs to discordThreads group
+  if (Object.keys(forumThreadIds).length > 0) {
+    updateData.discordThreads = {
+      ...(team.discordThreads as any || {}),
+      ...forumThreadIds,
+    }
+  }
+
+  await payload.update({
+    collection: 'teams',
+    id: teamId,
+    data: updateData,
+    context: { skipDiscordUpdate: true }, // Don't trigger team card refresh
+  })
+
+  await progress.finish().catch(err => console.error('[Provision] Could not remove completed progress', err))
+
+  return NextResponse.json({
+    success: true,
+    team: { id: teamId, name: teamName },
+    roles: {
+      team: { id: teamRole.id, name: teamRole.name, color: primaryColor },
+      access: { id: accessRole.id, name: accessRole.name, color: accessColor },
+    },
+    category: { id: category.id, name: category.name },
+    channels: createdChannels,
+    forumThreadIds,
+    sharedRolesApplied: sharedRoles.map(r => r.name),
+    missingSharedRoles: SHARED_ROLE_NAMES.filter(name => !sharedRoles.some(r => r.name === name)),
+    colorInfo: {
+      primary: primaryColor,
+      accessColor,
+      note: 'To set gradient colors in Discord: Server Settings → Roles → select role → Role Styles → Gradient',
+    },
+  })
 }

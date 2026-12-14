@@ -1,17 +1,20 @@
 'use client'
 
-import React, { useState, useEffect, useCallback } from 'react'
+import Link from 'next/link'
+import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { useSearchParams } from 'next/navigation'
 import {
-  Save, Check, AlertCircle, Loader2, ArrowLeft, Trash2,
+  Save, Loader2, ArrowLeft, Trash2,
   Shield, Users, Gamepad2, Trophy, Palette, Calendar,
-  Globe, Star, Eye, ExternalLink, Hash, MessageSquare, Clock,
-  ChevronUp, ChevronDown, Image, X,
+  Globe, Star, Eye, ExternalLink, Hash, Clock,
+  ChevronUp, ChevronDown, X,
 } from 'lucide-react'
 import { EDITOR_CSS, styles as editorStyles } from '@/components/PersonEditor'
 import { useConfirm } from '@/components/ConfirmDialog'
 import { requestDelete } from '@/utilities/requestDelete'
+import { SCHEDULE_TIMEZONES } from '@/utilities/scheduleTimezones'
 import { RELEASE_DAY_OPTIONS } from '@/utilities/scheduleReleaseDay'
+import { duplicateMembership, teamField } from '@/utilities/teamEditor'
 import DiscordMemberPicker from '@/components/DiscordMemberPicker'
 
 // ── Types ──
@@ -57,8 +60,6 @@ type Team = {
   discordEmoji?: string | null
 }
 
-type SaveStatus = 'idle' | 'saving' | 'saved' | 'error'
-
 const REGIONS = [
   { value: 'NA', label: 'North America' },
   { value: 'EMEA', label: 'EMEA' },
@@ -76,26 +77,13 @@ const ROLES = [
   { value: 'support', label: 'Support' },
 ]
 
-const TIMEZONES = [
-  { value: 'America/New_York', label: 'EST' },
-  { value: 'America/Chicago', label: 'CST' },
-  { value: 'America/Denver', label: 'MST' },
-  { value: 'America/Los_Angeles', label: 'PST' },
-  { value: 'Europe/London', label: 'GMT' },
-  { value: 'Europe/Berlin', label: 'CET' },
-  { value: 'Europe/Helsinki', label: 'EET' },
-  { value: 'Asia/Tokyo', label: 'JST' },
-  { value: 'Australia/Sydney', label: 'AEST' },
-  { value: 'Pacific/Auckland', label: 'NZST' },
-]
-
 const getPersonName = (p: Person | number | null | undefined): string => {
   if (!p) return ''
   if (typeof p === 'object') return p.name ?? ''
   return `Person #${p}`
 }
 
-const getPersonId = (p: Person | number | null | undefined): number | null => {
+const relationshipId = (p: Person | number | null | undefined): number | null => {
   if (!p) return null
   if (typeof p === 'object') return p.id
   return p
@@ -174,64 +162,143 @@ function LogoSearch({ value, currentUrl, currentFilename, onChange }: { value: n
 
 // ── Team Editor ──
 
-export default function TeamEditor() {
-  const searchParams = useSearchParams()
-  const teamId = searchParams.get('id')
+type Member = { id?: string; personId: number | null; personName: string; role?: string }
+const member = (row: { id?: string; person: Team['coCaptain']; role?: string }): Member => ({
+  id: row.id, personId: relationshipId(row.person), personName: getPersonName(row.person), role: row.role,
+})
+const membership = (row: Member) => ({ id: row.id, person: row.personId })
+const initialBlocks = [
+  { label: '6-8 PM', startTime: '18:00', endTime: '20:00' },
+  { label: '8-10 PM', startTime: '20:00', endTime: '22:00' },
+  { label: '10-12 AM', startTime: '22:00', endTime: '00:00' },
+]
+
+function MemberList({ rows, setRows, label, other, setOther, active = false }: {
+  rows: Member[]; setRows: React.Dispatch<React.SetStateAction<Member[]>>; label: string
+  other?: Member[]; setOther?: React.Dispatch<React.SetStateAction<Member[]>>; active?: boolean
+}) {
+  const [adding, setAdding] = useState(false)
+  const reorder = (index: number, offset: number) => {
+    const next = [...rows]
+    const [entry] = next.splice(index, 1)
+    next.splice(index + offset, 0, entry)
+    setRows(next)
+  }
+  return <>
+    {rows.map((row, i) => {
+      const name = row.personName || 'Missing person'
+      const remove = () => setRows(rows.filter((_, j) => i !== j))
+      const moveLabel = active ? 'substitutes' : 'active players'
+      return (
+        <div className={'person-row member-row' + (setOther ? ' player-row' : '')} key={row.id ?? row.personId}>
+          <span className="member-name">{name}</span>
+          {active && (
+            <select className="role-select" aria-label={`Role for ${name}`} value={row.role ?? ''}
+              onChange={e => setRows(rows.map((r, j) => i === j ? { ...r, role: e.target.value } : r))}>
+              <option value="" disabled>Role…</option>
+              {ROLES.map(role => <option key={role.value} value={role.value}>{role.label}</option>)}
+            </select>
+          )}
+          {setOther && <button className="member-move" aria-label={`Move ${name} to ${moveLabel}`} onClick={() => {
+            remove()
+            // Array IDs belong to a specific list. Preserve the role if moved back before saving.
+            setOther(previous => [...previous, { ...row, id: undefined }])
+          }}>{active ? 'To subs' : 'To active'}</button>}
+          {rows.length > 1 && (
+            <div className="reorder-btns">
+              <button className="reorder-btn" onClick={() => reorder(i, -1)} disabled={i === 0} aria-label={`Move ${name} up`} title="Move up"><ChevronUp size={15} /></button>
+              <button className="reorder-btn" onClick={() => reorder(i, 1)} disabled={i === rows.length - 1} aria-label={`Move ${name} down`} title="Move down"><ChevronDown size={15} /></button>
+            </div>
+          )}
+          <button className="remove-btn" onClick={remove} aria-label={`Remove ${name} from ${label.toLowerCase()} list`} title={`Remove ${name}`}><Trash2 size={14} /></button>
+        </div>
+      )
+    })}
+    {adding ? <div className="person-row">
+      <div style={{ flex: 1 }}>
+        <DiscordMemberPicker value={null} autoFocus placeholder={`Find ${label.toLowerCase()} by name or Discord ID`}
+          excludedIds={[...rows, ...(other ?? [])].map(r => r.personId)}
+          onChange={(personId, personName) => {
+            if (personId) setRows(previous => [...previous, { personId, personName }])
+            setAdding(false)
+          }} />
+      </div>
+      <button className="remove-btn" aria-label={`Cancel adding ${label.toLowerCase()}`} onClick={() => setAdding(false)}><X size={14} /></button>
+    </div> : <button className="add-link-btn" onClick={() => setAdding(true)}>+ Add {label}</button>}
+  </>
+}
+
+export default function TeamEditor({ canDelete = false }: { canDelete?: boolean }) {
+  const teamId = useSearchParams().get('id')
+  return <TeamLoader key={teamId ?? 'new'} teamId={teamId} canDelete={canDelete} />
+}
+
+function TeamLoader({ teamId, canDelete }: { teamId: string | null; canDelete: boolean }) {
+  const [team, setTeam] = useState<Team | null>(null)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [retry, setRetry] = useState(0)
+  const [revision, setRevision] = useState(0)
+  useEffect(() => {
+    if (!teamId) return
+    const controller = new AbortController()
+    setLoadFailed(false)
+    fetch(`/api/teams/${teamId}?depth=1`, { signal: controller.signal })
+      .then(async res => {
+        if (!res.ok) throw new Error('Failed to load team')
+        const doc = await res.json()
+        if (!controller.signal.aborted) setTeam(doc)
+      })
+      .catch(() => { if (!controller.signal.aborted) setLoadFailed(true) })
+    return () => controller.abort()
+  }, [teamId, retry])
+
+  if (loadFailed) return <div role="alert">Could not load this team. <button onClick={() => setRetry(n => n + 1)}>Retry</button></div>
+  if (teamId && !team) return <div style={editorStyles.emptyState}><Loader2 size={32} aria-label="Loading team" /></div>
+  return <TeamForm key={revision} teamId={teamId} initial={team} canDelete={canDelete}
+    onSaved={doc => { setTeam(doc); setRevision(n => n + 1) }} saved={revision > 0} />
+}
+
+function TeamForm({ teamId, initial: t, canDelete, onSaved, saved }: {
+  teamId: string | null; initial: Team | null; canDelete: boolean; onSaved: (doc: Team) => void; saved: boolean
+}) {
   const isNew = !teamId
   const confirm = useConfirm()
-
-  const [loading, setLoading] = useState(!isNew)
-  const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle')
+  const [saving, setSaving] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
+  const [conflict, setConflict] = useState(false)
+  const [name, setName] = useState(t?.name ?? '')
+  const [slug, setSlug] = useState(t?.slug ?? '')
+  const [region, setRegion] = useState(t?.region ?? '')
+  const [rating, setRating] = useState(t?.rating ?? '')
+  const [bio, setBio] = useState(t?.bio ?? '')
+  const [active, setActive] = useState(t?.active ?? true)
+  const [discordEmoji, setDiscordEmoji] = useState(t?.discordEmoji ?? '')
+  const [competitiveRating, setCompetitiveRating] = useState(t?.competitiveRating?.toString() ?? '')
+  const [brandingPrimary, setBrandingPrimary] = useState(t?.brandingPrimary ?? '#34d399')
+  const [brandingSecondary, setBrandingSecondary] = useState(t?.brandingSecondary ?? '#06b6d4')
 
-  // Basic Info
-  const [name, setName] = useState('')
-  const [slug, setSlug] = useState('')
-  const [region, setRegion] = useState('')
-  const [rating, setRating] = useState('')
-  const [bio, setBio] = useState('')
-  const [active, setActive] = useState(true)
-  const [discordEmoji, setDiscordEmoji] = useState('')
-  const [competitiveRating, setCompetitiveRating] = useState('')
+  const [managers, setManagers] = useState(() => (t?.manager ?? []).map(member))
+  const [coaches, setCoaches] = useState(() => (t?.coaches ?? []).map(member))
+  const [captains, setCaptains] = useState(() => (t?.captain ?? []).map(member))
+  const [coCaptain, setCoCaptain] = useState(() => member({ person: t?.coCaptain ?? null }))
+  const [roster, setRoster] = useState(() => (t?.roster ?? []).map(member))
+  const [subs, setSubs] = useState(() => (t?.subs ?? []).map(member))
+  const [achievements, setAchievements] = useState(t?.achievements ?? [])
 
-  // Branding
-  const [brandingPrimary, setBrandingPrimary] = useState('#34d399')
-  const [brandingSecondary, setBrandingSecondary] = useState('#06b6d4')
-
-  // Staff
-  const [managers, setManagers] = useState<Array<{ personId: number | null; personName: string }>>([])
-  const [coaches, setCoaches] = useState<Array<{ personId: number | null; personName: string }>>([])
-  const [captains, setCaptains] = useState<Array<{ personId: number | null; personName: string }>>([])
-
-  // Roster
-  const [roster, setRoster] = useState<Array<{ personId: number | null; personName: string; role: string }>>([])
-  const [subs, setSubs] = useState<Array<{ personId: number | null; personName: string }>>([])
-
-  // Achievements
-  const [achievements, setAchievements] = useState<Array<{ achievement: string }>>([])
-
-  // FaceIt
-  const [faceitEnabled, setFaceitEnabled] = useState(false)
-  const [faceitTeamId, setFaceitTeamId] = useState('')
-  const [faceitShowCompetitive, setFaceitShowCompetitive] = useState(true)
-
-  // Scheduling
-  const [rolePreset, setRolePreset] = useState('specific')
-  const [customRoles, setCustomRoles] = useState('')
-  const [scheduleTimezone, setScheduleTimezone] = useState('')
-  const [nextWeekReleaseDay, setNextWeekReleaseDay] = useState('friday')
-  const [scheduleBlocks, setScheduleBlocks] = useState<Array<{ label: string; startTime: string; endTime: string }>>([])
-  const [discordThreads, setDiscordThreads] = useState<Record<string, string>>({})
-
-  // Logo
-  const [logoId, setLogoId] = useState<number | null>(null)
-  const [logoUrl, setLogoUrl] = useState('')
-  const [logoFilename, setLogoFilename] = useState('')
-
-  // FaceIt Leagues
-  const [currentFaceitLeague, setCurrentFaceitLeague] = useState<number | null>(null)
+  const [faceitEnabled, setFaceitEnabled] = useState(t?.faceitEnabled ?? false)
+  const [faceitTeamId, setFaceitTeamId] = useState(t?.faceitTeamId ?? '')
+  const [faceitShowCompetitive, setFaceitShowCompetitive] = useState(t?.faceitShowCompetitiveSection ?? true)
+  const [rolePreset, setRolePreset] = useState(t?.rolePreset ?? 'specific')
+  const [customRoles, setCustomRoles] = useState(t?.customRoles ?? '')
+  const [scheduleTimezone, setScheduleTimezone] = useState(t?.scheduleTimezone ?? '')
+  const [nextWeekReleaseDay, setNextWeekReleaseDay] = useState(t?.nextWeekReleaseDay ?? 'friday')
+  const [scheduleBlocks, setScheduleBlocks] = useState<Team['scheduleBlocks']>(t?.scheduleBlocks ?? (t ? [] : initialBlocks))
+  const [discordThreads, setDiscordThreads] = useState<Record<string, string>>(t?.discordThreads ?? {})
+  const [logoId, setLogoId] = useState<number | null>(relationshipId(t?.logo))
+  const [logoUrl, setLogoUrl] = useState<string>(t?.logo?.url ?? '')
+  const [logoFilename, setLogoFilename] = useState<string>(t?.logo?.filename ?? t?.logoFilename ?? '')
+  const [currentFaceitLeague, setCurrentFaceitLeague] = useState(relationshipId(t?.currentFaceitLeague))
   const [faceitLeagues, setFaceitLeagues] = useState<Array<{ id: number; name: string }>>([])
-
   useEffect(() => {
     fetch('/api/faceit-leagues?where[isActive][equals]=true&limit=50&depth=0&sort=name')
       .then(r => r.ok ? r.json() : null)
@@ -239,118 +306,70 @@ export default function TeamEditor() {
       .catch(() => {})
   }, [])
 
-  const fetchTeam = useCallback(async () => {
-    if (!teamId) return
-    try {
-      const res = await fetch(`/api/teams/${teamId}?depth=1`)
-      if (!res.ok) throw new Error('Failed to load team')
-      const t: Team = await res.json()
-
-      setName(t.name ?? '')
-      setSlug(t.slug ?? '')
-      setRegion(t.region ?? '')
-      setRating(t.rating ?? '')
-      setBio(t.bio ?? '')
-      setActive(t.active ?? true)
-      setDiscordEmoji(t.discordEmoji ?? '')
-      setCompetitiveRating(t.competitiveRating?.toString() ?? '')
-      setBrandingPrimary(t.brandingPrimary ?? '#34d399')
-      setBrandingSecondary(t.brandingSecondary ?? '#06b6d4')
-
-      // Logo
-      if (t.logo && typeof t.logo === 'object') {
-        setLogoId(t.logo.id ?? null)
-        setLogoUrl(t.logo.url ?? '')
-        setLogoFilename(t.logo.filename ?? t.logoFilename ?? '')
-      } else if (typeof t.logo === 'number') {
-        setLogoId(t.logo)
-        setLogoFilename(t.logoFilename ?? '')
-      } else {
-        setLogoFilename(t.logoFilename ?? '')
-      }
-
-      // FaceIt League
-      if (t.currentFaceitLeague && typeof t.currentFaceitLeague === 'object') {
-        setCurrentFaceitLeague(t.currentFaceitLeague.id ?? null)
-      } else if (typeof t.currentFaceitLeague === 'number') {
-        setCurrentFaceitLeague(t.currentFaceitLeague)
-      }
-
-      // Staff
-      setManagers((t.manager ?? []).map(m => ({ personId: getPersonId(m.person), personName: getPersonName(m.person) })))
-      setCoaches((t.coaches ?? []).map(c => ({ personId: getPersonId(c.person), personName: getPersonName(c.person) })))
-      setCaptains((t.captain ?? []).map(c => ({ personId: getPersonId(c.person), personName: getPersonName(c.person) })))
-
-      // Roster
-      setRoster((t.roster ?? []).map(r => ({ personId: getPersonId(r.person), personName: getPersonName(r.person), role: r.role ?? 'dps' })))
-      setSubs((t.subs ?? []).map(s => ({ personId: getPersonId(s.person), personName: getPersonName(s.person) })))
-
-      // Achievements
-      setAchievements((t.achievements ?? []).map(a => ({ achievement: a.achievement ?? '' })))
-
-      // FaceIt
-      setFaceitEnabled(t.faceitEnabled ?? false)
-      setFaceitTeamId(t.faceitTeamId ?? '')
-      setFaceitShowCompetitive(t.faceitShowCompetitiveSection ?? true)
-
-      // Scheduling
-      setRolePreset(t.rolePreset ?? 'specific')
-      setCustomRoles(t.customRoles ?? '')
-      setScheduleTimezone(t.scheduleTimezone ?? '')
-      setNextWeekReleaseDay(t.nextWeekReleaseDay ?? 'friday')
-      setScheduleBlocks((t.scheduleBlocks ?? []).map(b => ({ label: b.label, startTime: b.startTime, endTime: b.endTime })))
-      setDiscordThreads(t.discordThreads ?? {})
-    } catch (err) {
-      console.error('Team load error:', err)
-    } finally {
-      setLoading(false)
+  const values = {
+    name, slug, region: region || null, rating, bio, active, discordEmoji,
+    competitiveRating: competitiveRating ? Number(competitiveRating) : null,
+    brandingPrimary, brandingSecondary, logo: logoId,
+    manager: managers.map(membership), coaches: coaches.map(membership), captain: captains.map(membership),
+    coCaptain: coCaptain.personId,
+    roster: roster.map(r => ({ ...membership(r), role: r.role })), subs: subs.map(membership),
+    achievements, faceitEnabled, faceitTeamId, faceitShowCompetitiveSection: faceitShowCompetitive,
+    currentFaceitLeague, rolePreset, customRoles, scheduleTimezone: scheduleTimezone || null,
+    nextWeekReleaseDay, scheduleBlocks, discordThreads,
+  }
+  // Remount from the saved document so new array rows keep their server IDs.
+  const [baseline] = useState(values)
+  const fields = (Object.keys(values) as (keyof typeof values)[]).filter(key =>
+    JSON.stringify(values[key]) !== JSON.stringify(baseline[key]))
+  const dirty = fields.length > 0
+  const leaving = useRef(false)
+  useEffect(() => {
+    if (!dirty) return
+    const warn = (event: BeforeUnloadEvent) => {
+      if (leaving.current) return
+      event.preventDefault()
+      event.returnValue = true
     }
-  }, [teamId])
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [dirty])
 
-  useEffect(() => { fetchTeam() }, [fetchTeam])
-
+  const discard = () => confirm({ message: 'Discard your unsaved team changes?', confirmLabel: 'Discard changes', variant: 'danger' })
   const handleSave = async () => {
-    setSaveStatus('saving')
+    if (saving) return
     setErrorMsg('')
+    setConflict(false)
     try {
-      const payload: Record<string, any> = {
-        name, slug, region, rating, bio, active, discordEmoji,
-        competitiveRating: competitiveRating ? Number(competitiveRating) : null,
-        brandingPrimary, brandingSecondary,
-        manager: managers.filter(m => m.personId).map(m => ({ person: m.personId })),
-        coaches: coaches.filter(c => c.personId).map(c => ({ person: c.personId })),
-        captain: captains.filter(c => c.personId).map(c => ({ person: c.personId })),
-        roster: roster.filter(r => r.personId).map(r => ({ person: r.personId, role: r.role })),
-        subs: subs.filter(s => s.personId).map(s => ({ person: s.personId })),
-        achievements: achievements.filter(a => a.achievement.trim()).map(a => ({ achievement: a.achievement })),
-        logo: logoId,
-        faceitEnabled, faceitTeamId, faceitShowCompetitiveSection: faceitShowCompetitive,
-        currentFaceitLeague: currentFaceitLeague,
-        rolePreset, customRoles, scheduleTimezone, nextWeekReleaseDay,
-        scheduleBlocks: scheduleBlocks.filter(b => b.label.trim()),
-        discordThreads,
+      if (!name.trim()) throw new Error('Enter a team name.')
+      const missing = (!t || fields.includes('roster')) && roster.find(r => !r.role)
+      if (missing) throw new Error(`Choose a role for ${missing.personName}.`)
+      const duplicate = duplicateMembership(values, isNew ? {} : baseline)
+      if (duplicate) throw new Error(duplicate)
+      if (fields.includes('achievements') && achievements.some(a => !a.achievement?.trim())) throw new Error('Enter the achievement or remove the empty row.')
+      if (fields.includes('scheduleBlocks') && scheduleBlocks.some(b => !b.label?.trim() || !b.startTime || !b.endTime)) throw new Error('Complete the label and both times for each time block.')
+      setSaving(true)
+      const payload = !t ? values : {
+        ...Object.fromEntries(fields.map(key => [key, values[key]])),
+        _editorBase: Object.fromEntries(fields.map(key => [key, teamField(key, t[key])])),
       }
-
-      const url = teamId ? `/api/teams/${teamId}` : '/api/teams'
-      const method = teamId ? 'PATCH' : 'POST'
-      const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
-
+      const res = await fetch(teamId ? `/api/teams/${teamId}?depth=1` : '/api/teams', {
+        method: teamId ? 'PATCH' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+      })
+      const result = await res.json().catch(() => ({}))
       if (!res.ok) {
-        const err = await res.json().catch(() => ({}))
-        throw new Error(err.errors?.[0]?.message ?? 'Failed to save')
+        setConflict(res.status === 409)
+        throw new Error(result.errors?.[0]?.message ?? 'Could not save this team. Please try again.')
       }
-
-      setSaveStatus('saved')
+      const doc = result.doc ?? result
       if (isNew) {
-        const doc = await res.json()
-        const newId = doc.doc?.id ?? doc.id
-        setTimeout(() => { window.location.href = `/admin/edit-team?id=${newId}` }, 500)
+        leaving.current = true
+        window.location.href = `/admin/edit-team?id=${doc.id}`
       } else {
-        setTimeout(() => setSaveStatus('idle'), 2500)
+        onSaved(doc)
       }
-    } catch (err: any) {
-      setSaveStatus('error')
-      setErrorMsg(err.message ?? 'Failed to save')
+    } catch (err) {
+      setSaving(false)
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save')
     }
   }
 
@@ -358,44 +377,28 @@ export default function TeamEditor() {
     if (!teamId || !await confirm({ message: 'Delete this team? This cannot be undone.', variant: 'danger' })) return
     const deleteError = await requestDelete(`/api/teams/${teamId}`)
     if (deleteError) {
-      setSaveStatus('error')
       setErrorMsg(deleteError)
       return
     }
-    window.location.href = '/admin/collections/teams'
+    leaving.current = true
+    window.location.href = '/admin/teams'
   }
 
-  // Array helpers
-  const addManager = () => setManagers(p => [...p, { personId: null, personName: '' }])
-  const addCoach = () => setCoaches(p => [...p, { personId: null, personName: '' }])
-  const addCaptain = () => setCaptains(p => [...p, { personId: null, personName: '' }])
-  const addRoster = () => setRoster(p => [...p, { personId: null, personName: '', role: 'dps' }])
-  const addSub = () => setSubs(p => [...p, { personId: null, personName: '' }])
   const addAchievement = () => setAchievements(p => [...p, { achievement: '' }])
   const addBlock = () => setScheduleBlocks(p => [...p, { label: '', startTime: '', endTime: '' }])
 
-  // Reorder helper - swap item at index with adjacent
-  const move = <T,>(setter: React.Dispatch<React.SetStateAction<T[]>>, from: number, to: number) => {
-    setter(prev => {
-      if (to < 0 || to >= prev.length) return prev
-      const arr = [...prev]
-      ;[arr[from], arr[to]] = [arr[to], arr[from]]
-      return arr
-    })
-  }
-
-  if (loading) {
-    return (
-      <div style={editorStyles.container}>
-        <style>{EDITOR_CSS}</style>
-        <div style={editorStyles.emptyState}><Loader2 size={32} style={{ animation: 'spin 1s linear infinite' }} /></div>
-      </div>
-    )
-  }
-
   return (
-    <div style={editorStyles.container}>
+    <div className="team-editor" style={editorStyles.container}>
       <style>{EDITOR_CSS + `
+        .team-editor { container-type: inline-size; overflow-wrap: anywhere; }
+        .team-editor-grid > *, .team-editor .person-row > div:first-child, .team-editor .profile-input { min-width: 0; }
+        .team-editor .role-select { flex-shrink: 0; }
+        @container (max-width: 680px) {
+          .team-editor-grid { grid-template-columns: minmax(0, 1fr) !important; }
+          .team-editor .profile-card { padding: 14px !important; }
+          .team-editor .block-row { grid-template-columns: minmax(0, 1.2fr) repeat(2, minmax(0, 1fr)) auto; gap: 4px; }
+          .team-editor .reorder-btn { min-width: 32px; width: 32px; padding: 0; }
+        }
         .toggle-switch { position: relative; width: 36px !important; height: 20px !important; min-height: 20px !important; max-height: 20px !important; border-radius: 10px; cursor: pointer; transition: background 0.2s; border: none; padding: 0; display: block; line-height: 0; font-size: 0; flex-shrink: 0; box-sizing: border-box; overflow: hidden; }
         .toggle-switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: white; transition: transform 0.2s; display: block; box-sizing: border-box; }
         .toggle-switch.on { background: #34d399; }
@@ -412,18 +415,59 @@ export default function TeamEditor() {
         select.profile-input option { background: #1a1f2e; color: #e2e8f0; padding: 8px; }
         .thread-field { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,0.04); }
         .block-row { display: grid; grid-template-columns: 1.2fr 1fr 1fr auto; gap: 8px; align-items: center; padding: 4px 0; }
-        .reorder-btns { display: flex; flex-direction: column; gap: 0; flex-shrink: 0; opacity: 0.3; transition: opacity 0.15s; }
-        .reorder-btns:hover { opacity: 0.7; }
+        .team-editor .reorder-btns { display: flex; flex-shrink: 0; }
         .reorder-btn { background: none; border: none; color: rgba(255,255,255,0.5); cursor: pointer; padding: 0; display: flex; align-items: center; justify-content: center; transition: color 0.15s; line-height: 0; }
         .reorder-btn:hover:not(:disabled) { color: rgba(255,255,255,1); }
         .reorder-btn:disabled { opacity: 0.15; cursor: default; }
+        .team-editor h4 { margin: 16px 0 6px; font-size: 13px; color: #abb9cd; }
+        .team-editor .team-actions {
+          position: sticky; top: 0; z-index: 60; display: flex; align-items: center;
+          flex-wrap: wrap; gap: 8px; padding: 10px 0; margin-bottom: 10px;
+          background: #0d101b; border-bottom: 1px solid rgba(255,255,255,.12);
+        }
+        .team-editor .team-actions a { color: #83d8fa; font-size: 14px; text-decoration: underline; }
+        .team-editor .team-actions [role=status] { flex: 1; font-size: 13px; text-align: right; }
+        .team-editor .team-actions [role=alert] { flex-basis: 100%; color: #fca5a5; font-size: 14px; }
+        .team-editor .team-actions [role=alert] button { margin-left: 8px; text-decoration: underline; }
+        .team-editor #team-roster { scroll-margin-top: 110px; }
+        .team-editor .member-name { flex: 1; min-width: 0; font-size: 14px; color: #e2e8f0; }
+        .team-editor .member-move { font-size: 13px; color: #83d8fa; padding: 4px 8px; white-space: nowrap; border: 1px solid #33475a; background: transparent; border-radius: 6px; cursor: pointer; }
+        .team-editor .member-move:hover { background: #162d43; }
+        .team-editor .member-row .reorder-btn { min-width: 28px; color: #cbd5e1; }
+        .team-editor .member-row button, .team-editor .role-select { min-height: 34px; }
+        .team-editor .member-row .remove-btn { min-width: 32px; }
+        .team-editor .profile-card { container-type: inline-size; overflow: visible; }
+        .team-editor .profile-card:focus-within { position: relative; z-index: 5; }
+        .team-editor .member-row .remove-btn { flex-shrink: 0; }
+        .team-editor .team-actions a { padding: 10px 0; }
+        .team-editor .team-actions .profile-save-btn { min-height: 44px; }
+        .team-editor .team-actions .profile-save-btn:disabled { opacity: .65; }
+        @container (max-width: 385px) {
+          .team-editor .player-row { display: grid; grid-template-columns: minmax(0,1fr) auto auto; gap: 5px; padding: 10px 0; }
+          .team-editor .player-row .role-select { margin-left: auto; }
+          .team-editor .player-row .member-move { margin-right: auto; }
+          .team-editor .player-row .reorder-btns { margin-left: auto; }
+          .team-editor .player-row .member-name { grid-column: 1 / 3; font-weight: 600; }
+          .team-editor .player-row .role-select { grid-column: 3; }
+          .team-editor .player-row .member-move { grid-column: 1; }
+          .team-editor .member-row .reorder-btn, .team-editor .member-row .remove-btn { min-width: 40px; }
+          .team-editor .player-row .remove-btn { justify-self: end; }
+          .team-editor .member-row button, .team-editor .role-select { min-height: 40px; }
+          .team-editor .role-select { font-size: 16px; }
+          .team-editor .member-row .remove-btn { height: 40px !important; width: 40px !important; }
+          .team-editor .person-row input.profile-input { font-size: 16px !important; min-height: 40px; }
+        }
       `}</style>
 
-      <a href="/admin/collections/teams" className="back-link"><ArrowLeft size={14} /> Back to Teams</a>
+      <Link href="/admin/teams" className="back-link" onClick={async e => {
+        if (!dirty) return
+        e.preventDefault()
+        if (!saving && await discard()) { leaving.current = true; window.location.href = '/admin/teams' }
+      }}><ArrowLeft size={14} /> Back to Teams</Link>
 
       {/* Header */}
-      <div style={editorStyles.header}>
-        <div style={editorStyles.headerLeft}>
+      <div style={editorStyles.header} inert={saving}>
+        <div style={{ ...editorStyles.headerLeft, minWidth: 0 }}>
           <div style={{ width: 56, height: 56, borderRadius: 12, background: `linear-gradient(135deg, ${brandingPrimary}20, ${brandingSecondary}20)`, border: `2px solid ${brandingPrimary}40`, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
             {logoUrl ? (
               <img loading="lazy" decoding="async" src={logoUrl} alt={name} style={{ width: 40, height: 40, objectFit: 'contain' }} />
@@ -431,13 +475,13 @@ export default function TeamEditor() {
               <Shield size={24} style={{ color: brandingPrimary, opacity: 0.5 }} />
             )}
           </div>
-          <div>
+          <div style={{ minWidth: 0 }}>
             <input
               className="profile-input"
               style={editorStyles.nameInput}
               value={name}
               onChange={e => setName(e.target.value)}
-              placeholder="Team name..."
+              aria-label="Team name" placeholder="Team name..."
             />
             <div style={{ display: 'flex', gap: 8, marginTop: 6, flexWrap: 'wrap' }}>
               {region && <span className="team-tag" style={{ background: 'rgba(99,102,241,0.08)', borderColor: 'rgba(99,102,241,0.2)', color: '#818cf8' }}><Globe size={11} /> {REGIONS.find(r => r.value === region)?.label ?? region}</span>}
@@ -448,19 +492,22 @@ export default function TeamEditor() {
             </div>
           </div>
         </div>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          {teamId && <button className="remove-btn" style={{ width: 'auto', padding: '8px 14px', fontSize: 13 }} onClick={handleDelete}><Trash2 size={14} /></button>}
-          <button className="profile-save-btn" onClick={handleSave} disabled={saveStatus === 'saving'}>
-            {saveStatus === 'saving' ? <><Loader2 size={16} style={{ animation: 'spin 1s linear infinite' }} /> Saving...</>
-              : saveStatus === 'saved' ? <><Check size={16} /> Saved!</>
-              : saveStatus === 'error' ? <><AlertCircle size={16} /> Error</>
-              : <><Save size={16} /> {isNew ? 'Create Team' : 'Save Changes'}</>}
-          </button>
-        </div>
+        {teamId && canDelete && <button className="remove-btn" disabled={saving} aria-label="Delete team" onClick={handleDelete}><Trash2 size={14} /></button>}
       </div>
-      {saveStatus === 'error' && errorMsg && <p style={{ color: '#f87171', fontSize: 12, marginBottom: 12 }}>{errorMsg}</p>}
+      <div className="team-actions">
+        <a href="#team-roster">Roster</a>
+        <span role="status">{saving ? 'Saving…' : dirty ? 'Unsaved changes' : saved ? 'Saved' : ''}</span>
+        <button className="profile-save-btn" onClick={handleSave} disabled={saving || (!isNew && !dirty)}>
+          {saving ? <Loader2 size={16} /> : <Save size={16} />} {isNew ? 'Create Team' : 'Save Changes'}
+        </button>
+        {errorMsg && <div role="alert">{errorMsg}
+          {conflict && <button onClick={async () => {
+            if (await discard()) { leaving.current = true; window.location.reload() }
+          }}>Reload team</button>}
+        </div>}
+      </div>
 
-      <div style={editorStyles.grid}>
+      <fieldset className="team-editor-grid" disabled={saving} style={{ ...editorStyles.grid, minWidth: 0, border: 0, margin: 0, padding: 0 }}>
         {/* ── Left Column ── */}
         <div style={editorStyles.leftColumn}>
           {/* Basic Info */}
@@ -468,22 +515,22 @@ export default function TeamEditor() {
             <h3 style={editorStyles.cardTitle}><Shield size={16} /> Basic Info</h3>
             <div style={editorStyles.editableField}>
               <label style={editorStyles.fieldLabel}>Region</label>
-              <select className="profile-input" value={region} onChange={e => setRegion(e.target.value)} style={{ fontSize: 13 }}>
+              <select className="profile-input" aria-label="Region" value={region} onChange={e => setRegion(e.target.value)} style={{ fontSize: 13 }}>
                 <option value="">Select region...</option>
                 {REGIONS.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
               </select>
             </div>
             <div style={editorStyles.editableField}>
               <label style={editorStyles.fieldLabel}>Rating</label>
-              <input className="profile-input" value={rating} onChange={e => setRating(e.target.value)} placeholder='e.g., "FACEIT Masters", "FACEIT Intermediate", "FACEIT Open", "4.5K"' />
+              <input className="profile-input" aria-label="Team rating" value={rating} onChange={e => setRating(e.target.value)} placeholder='e.g., "FACEIT Masters", "FACEIT Intermediate", "FACEIT Open", "4.5K"' />
             </div>
             <div style={editorStyles.editableField}>
               <label style={editorStyles.fieldLabel}>Slug</label>
-              <input className="profile-input" value={slug} onChange={e => setSlug(e.target.value)} placeholder="auto-generated" />
+              <input className="profile-input" aria-label="Team slug" value={slug} onChange={e => setSlug(e.target.value)} placeholder="auto-generated" />
             </div>
             <div style={editorStyles.editableField}>
               <label style={editorStyles.fieldLabel}>Bio</label>
-              <textarea className="profile-input profile-textarea" value={bio} onChange={e => setBio(e.target.value)} placeholder="Team description..." style={{ minHeight: 80 }} />
+              <textarea className="profile-input profile-textarea" aria-label="Team bio" value={bio} onChange={e => setBio(e.target.value)} placeholder="Team description..." style={{ minHeight: 80 }} />
             </div>
             <div style={editorStyles.editableField}>
               <label style={editorStyles.fieldLabel}>Emoji</label>
@@ -500,106 +547,35 @@ export default function TeamEditor() {
             </div>
             <div style={{ ...editorStyles.readonlyField, justifyContent: 'space-between' }}>
               <span style={editorStyles.fieldLabel}>Active</span>
-              <button className={`toggle-switch ${active ? 'on' : 'off'}`} onClick={() => setActive(!active)} type="button" />
+              <button role="switch" aria-label="Active team" aria-checked={active} className={`toggle-switch ${active ? 'on' : 'off'}`} onClick={() => setActive(!active)} type="button" />
             </div>
           </div>
 
-          {/* Staff */}
           <div className="profile-card" style={editorStyles.card}>
             <h3 style={editorStyles.cardTitle}><Users size={16} /> Staff</h3>
-
-            <p style={{ fontSize: 12, fontWeight: 600, color: 'var(--elmt-text-disabled)', margin: '0 0 4px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Managers</p>
-            {managers.map((m, i) => (
-              <div className="person-row" key={m.personId ?? `new-${i}`}>
-                <div style={{ flex: 1 }}>
-                  <DiscordMemberPicker value={m.personId} initialName={m.personName} onChange={(id, n) => setManagers(p => p.map((x, j) => j === i ? { personId: id, personName: n } : x))} />
-                </div>
-                {managers.length > 1 && (
-                  <div className="reorder-btns">
-                    <button className="reorder-btn" onClick={() => move(setManagers, i, i - 1)} disabled={i === 0} title="Move up"><ChevronUp size={10} /></button>
-                    <button className="reorder-btn" onClick={() => move(setManagers, i, i + 1)} disabled={i === managers.length - 1} title="Move down"><ChevronDown size={10} /></button>
-                  </div>
-                )}
-                <button className="remove-btn" style={{ width: 20, height: 20 }} onClick={() => setManagers(p => p.filter((_, j) => j !== i))} title="Remove"><Trash2 size={11} /></button>
+            <h4>Managers</h4>
+            <MemberList rows={managers} setRows={setManagers} label="Manager" />
+            <h4>Coaches</h4>
+            <MemberList rows={coaches} setRows={setCoaches} label="Coach" />
+            <h4>Captains</h4>
+            <MemberList rows={captains} setRows={setCaptains} label="Captain" />
+            <h4>Co-captain</h4>
+            {coCaptain.personId ? (
+              <div className="person-row member-row">
+                <span className="member-name">{coCaptain.personName}</span>
+                <button className="remove-btn" aria-label={`Remove ${coCaptain.personName} as co-captain`}
+                  onClick={() => setCoCaptain(member({ person: null }))}><Trash2 size={14} /></button>
               </div>
-            ))}
-            <button className="add-link-btn" style={{ marginTop: 2, fontSize: 12 }} onClick={addManager}>+ Add Manager</button>
-
-            <p style={{ fontSize: 12, fontWeight: 600, color: 'var(--elmt-text-disabled)', margin: '10px 0 4px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Coaches</p>
-            {coaches.map((c, i) => (
-              <div className="person-row" key={c.personId ?? `new-${i}`}>
-                <div style={{ flex: 1 }}>
-                  <DiscordMemberPicker value={c.personId} initialName={c.personName} onChange={(id, n) => setCoaches(p => p.map((x, j) => j === i ? { personId: id, personName: n } : x))} />
-                </div>
-                {coaches.length > 1 && (
-                  <div className="reorder-btns">
-                    <button className="reorder-btn" onClick={() => move(setCoaches, i, i - 1)} disabled={i === 0} title="Move up"><ChevronUp size={10} /></button>
-                    <button className="reorder-btn" onClick={() => move(setCoaches, i, i + 1)} disabled={i === coaches.length - 1} title="Move down"><ChevronDown size={10} /></button>
-                  </div>
-                )}
-                <button className="remove-btn" style={{ width: 20, height: 20 }} onClick={() => setCoaches(p => p.filter((_, j) => j !== i))} title="Remove"><Trash2 size={11} /></button>
-              </div>
-            ))}
-            <button className="add-link-btn" style={{ marginTop: 2, fontSize: 12 }} onClick={addCoach}>+ Add Coach</button>
-
-            <p style={{ fontSize: 12, fontWeight: 600, color: 'var(--elmt-text-disabled)', margin: '10px 0 4px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Captains</p>
-            {captains.map((c, i) => (
-              <div className="person-row" key={c.personId ?? `new-${i}`}>
-                <div style={{ flex: 1 }}>
-                  <DiscordMemberPicker value={c.personId} initialName={c.personName} onChange={(id, n) => setCaptains(p => p.map((x, j) => j === i ? { personId: id, personName: n } : x))} />
-                </div>
-                {captains.length > 1 && (
-                  <div className="reorder-btns">
-                    <button className="reorder-btn" onClick={() => move(setCaptains, i, i - 1)} disabled={i === 0} title="Move up"><ChevronUp size={10} /></button>
-                    <button className="reorder-btn" onClick={() => move(setCaptains, i, i + 1)} disabled={i === captains.length - 1} title="Move down"><ChevronDown size={10} /></button>
-                  </div>
-                )}
-                <button className="remove-btn" style={{ width: 20, height: 20 }} onClick={() => setCaptains(p => p.filter((_, j) => j !== i))} title="Remove"><Trash2 size={11} /></button>
-              </div>
-            ))}
-            <button className="add-link-btn" style={{ marginTop: 2, fontSize: 12 }} onClick={addCaptain}>+ Add Captain</button>
+            ) : <DiscordMemberPicker value={null} placeholder="Find co-captain by name or Discord ID"
+              onChange={(personId, personName) => setCoCaptain({ personId, personName })} />}
           </div>
 
-          {/* Roster */}
-          <div className="profile-card" style={editorStyles.card}>
+          <div className="profile-card" id="team-roster" style={editorStyles.card}>
             <h3 style={editorStyles.cardTitle}><Gamepad2 size={16} /> Roster</h3>
-
-            <p style={{ fontSize: 12, fontWeight: 600, color: 'var(--elmt-text-disabled)', margin: '0 0 4px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Active Players</p>
-            {roster.map((r, i) => (
-              <div className="person-row" key={r.personId ?? `new-${i}`}>
-                <div style={{ flex: 1 }}>
-                  <DiscordMemberPicker value={r.personId} initialName={r.personName} onChange={(id, n) => setRoster(p => p.map((x, j) => j === i ? { ...x, personId: id, personName: n } : x))} />
-                </div>
-                <select className="role-select" value={r.role} onChange={e => setRoster(p => p.map((x, j) => j === i ? { ...x, role: e.target.value } : x))}>
-                  {ROLES.map(rl => <option key={rl.value} value={rl.value}>{rl.label}</option>)}
-                </select>
-                {roster.length > 1 && (
-                  <div className="reorder-btns">
-                    <button className="reorder-btn" onClick={() => move(setRoster, i, i - 1)} disabled={i === 0} title="Move up"><ChevronUp size={10} /></button>
-                    <button className="reorder-btn" onClick={() => move(setRoster, i, i + 1)} disabled={i === roster.length - 1} title="Move down"><ChevronDown size={10} /></button>
-                  </div>
-                )}
-                <button className="remove-btn" style={{ width: 20, height: 20 }} onClick={() => setRoster(p => p.filter((_, j) => j !== i))} title="Remove"><Trash2 size={11} /></button>
-              </div>
-            ))}
-            <button className="add-link-btn" style={{ marginTop: 2, fontSize: 12 }} onClick={addRoster}>+ Add Player</button>
-
-            <p style={{ fontSize: 12, fontWeight: 600, color: 'var(--elmt-text-disabled)', margin: '10px 0 4px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Substitutes</p>
-            {subs.map((s, i) => (
-              <div className="person-row" key={s.personId ?? `new-${i}`}>
-                <div style={{ flex: 1 }}>
-                  <DiscordMemberPicker value={s.personId} initialName={s.personName} onChange={(id, n) => setSubs(p => p.map((x, j) => j === i ? { personId: id, personName: n } : x))} />
-                </div>
-                {subs.length > 1 && (
-                  <div className="reorder-btns">
-                    <button className="reorder-btn" onClick={() => move(setSubs, i, i - 1)} disabled={i === 0} title="Move up"><ChevronUp size={10} /></button>
-                    <button className="reorder-btn" onClick={() => move(setSubs, i, i + 1)} disabled={i === subs.length - 1} title="Move down"><ChevronDown size={10} /></button>
-                  </div>
-                )}
-                <button className="remove-btn" style={{ width: 20, height: 20 }} onClick={() => setSubs(p => p.filter((_, j) => j !== i))} title="Remove"><Trash2 size={11} /></button>
-              </div>
-            ))}
-            <button className="add-link-btn" style={{ marginTop: 2, fontSize: 12 }} onClick={addSub}>+ Add Sub</button>
+            <h4>Active Players ({roster.length})</h4>
+            <MemberList rows={roster} setRows={setRoster} other={subs} setOther={setSubs} label="Player" active />
+            <h4>Substitutes ({subs.length})</h4>
+            <MemberList rows={subs} setRows={setSubs} other={roster} setOther={setRoster} label="Sub" />
           </div>
 
           {/* Achievements */}
@@ -607,7 +583,7 @@ export default function TeamEditor() {
             <h3 style={editorStyles.cardTitle}><Trophy size={16} /> Achievements</h3>
             {achievements.map((a, i) => (
               <div className="person-row" key={i}>
-                <input className="profile-input" style={{ flex: 1, fontSize: 13, padding: '6px 10px' }} value={a.achievement} onChange={e => setAchievements(p => p.map((x, j) => j === i ? { achievement: e.target.value } : x))} placeholder='e.g., "FACEIT S5 Champions"' />
+                <input className="profile-input" style={{ flex: 1, fontSize: 13, padding: '6px 10px' }} value={a.achievement} onChange={e => setAchievements(p => p.map((x, j) => j === i ? { ...x, achievement: e.target.value } : x))} placeholder='e.g., "FACEIT S5 Champions"' />
                 <button className="remove-btn" style={{ width: 24, height: 24 }} onClick={() => setAchievements(p => p.filter((_, j) => j !== i))}>✕</button>
               </div>
             ))}
@@ -625,18 +601,18 @@ export default function TeamEditor() {
                 <label style={editorStyles.fieldLabel}>Primary (Glow)</label>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
                   <div className="color-swatch" style={{ background: brandingPrimary, boxShadow: `0 0 14px ${brandingPrimary}55` }}>
-                    <input type="color" value={brandingPrimary} onChange={e => setBrandingPrimary(e.target.value)} />
+                    <input type="color" aria-label="Primary color" value={brandingPrimary} onChange={e => setBrandingPrimary(e.target.value)} />
                   </div>
-                  <input className="profile-input" style={{ fontSize: 12, padding: '4px 8px', fontFamily: 'monospace' }} value={brandingPrimary} onChange={e => setBrandingPrimary(e.target.value)} />
+                  <input className="profile-input" style={{ fontSize: 12, padding: '4px 8px', fontFamily: 'monospace' }} aria-label="Primary color hex" value={brandingPrimary} onChange={e => setBrandingPrimary(e.target.value)} />
                 </div>
               </div>
               <div style={{ flex: 1 }}>
                 <label style={editorStyles.fieldLabel}>Secondary (Fill)</label>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
                   <div className="color-swatch" style={{ background: brandingSecondary, boxShadow: `0 0 14px ${brandingSecondary}55` }}>
-                    <input type="color" value={brandingSecondary} onChange={e => setBrandingSecondary(e.target.value)} />
+                    <input type="color" aria-label="Secondary color" value={brandingSecondary} onChange={e => setBrandingSecondary(e.target.value)} />
                   </div>
-                  <input className="profile-input" style={{ fontSize: 12, padding: '4px 8px', fontFamily: 'monospace' }} value={brandingSecondary} onChange={e => setBrandingSecondary(e.target.value)} />
+                  <input className="profile-input" style={{ fontSize: 12, padding: '4px 8px', fontFamily: 'monospace' }} aria-label="Secondary color hex" value={brandingSecondary} onChange={e => setBrandingSecondary(e.target.value)} />
                 </div>
               </div>
             </div>
@@ -652,7 +628,7 @@ export default function TeamEditor() {
             <h3 style={editorStyles.cardTitle}><ExternalLink size={16} /> FaceIt Integration</h3>
             <div style={{ ...editorStyles.readonlyField, justifyContent: 'space-between' }}>
               <span style={editorStyles.fieldLabel}>FaceIt Enabled</span>
-              <button className={`toggle-switch ${faceitEnabled ? 'on' : 'off'}`} onClick={() => setFaceitEnabled(!faceitEnabled)} type="button" />
+              <button role="switch" aria-label="Enable FACEIT" aria-checked={faceitEnabled} className={`toggle-switch ${faceitEnabled ? 'on' : 'off'}`} onClick={() => setFaceitEnabled(!faceitEnabled)} type="button" />
             </div>
             {faceitEnabled && (
               <>
@@ -687,7 +663,7 @@ export default function TeamEditor() {
                 </div>
                 <div style={editorStyles.editableField}>
                   <label style={editorStyles.fieldLabel}>FaceIt League</label>
-                  <select className="profile-input" value={currentFaceitLeague ?? ''} onChange={e => setCurrentFaceitLeague(e.target.value ? Number(e.target.value) : null)} style={{ fontSize: 13 }}>
+                  <select className="profile-input" aria-label="Current FACEIT league" value={currentFaceitLeague ?? ''} onChange={e => setCurrentFaceitLeague(e.target.value ? Number(e.target.value) : null)} style={{ fontSize: 13 }}>
                     <option value="">Select league...</option>
                     {faceitLeagues.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
                   </select>
@@ -695,7 +671,7 @@ export default function TeamEditor() {
                 </div>
                 <div style={{ ...editorStyles.readonlyField, justifyContent: 'space-between' }}>
                   <span style={editorStyles.fieldLabel}>Show Competitive Section</span>
-                  <button className={`toggle-switch ${faceitShowCompetitive ? 'on' : 'off'}`} onClick={() => setFaceitShowCompetitive(!faceitShowCompetitive)} type="button" />
+                  <button role="switch" aria-label="Show competitive section" aria-checked={faceitShowCompetitive} className={`toggle-switch ${faceitShowCompetitive ? 'on' : 'off'}`} onClick={() => setFaceitShowCompetitive(!faceitShowCompetitive)} type="button" />
                 </div>
               </>
             )}
@@ -706,7 +682,7 @@ export default function TeamEditor() {
             <h3 style={editorStyles.cardTitle}><Calendar size={16} /> Scheduling</h3>
             <div style={editorStyles.editableField}>
               <label style={editorStyles.fieldLabel}>Role Preset</label>
-              <select className="profile-input" value={rolePreset} onChange={e => setRolePreset(e.target.value)} style={{ fontSize: 13 }}>
+              <select className="profile-input" aria-label="Role preset" value={rolePreset} onChange={e => setRolePreset(e.target.value)} style={{ fontSize: 13 }}>
                 <option value="specific">Specific (Tank, Hitscan, Flex DPS, MS, FS)</option>
                 <option value="generic">Generic (Tank, DPS, Support)</option>
                 <option value="custom">Custom</option>
@@ -720,14 +696,14 @@ export default function TeamEditor() {
             )}
             <div style={editorStyles.editableField}>
               <label style={editorStyles.fieldLabel}>Timezone</label>
-              <select className="profile-input" value={scheduleTimezone} onChange={e => setScheduleTimezone(e.target.value)} style={{ fontSize: 13 }}>
+              <select className="profile-input" aria-label="Schedule timezone" value={scheduleTimezone} onChange={e => setScheduleTimezone(e.target.value)} style={{ fontSize: 13 }}>
                 <option value="">Select timezone...</option>
-                {TIMEZONES.map(tz => <option key={tz.value} value={tz.value}>{tz.label} ({tz.value})</option>)}
+                {SCHEDULE_TIMEZONES.map(tz => <option key={tz.value} value={tz.value}>{tz.label}</option>)}
               </select>
             </div>
             <div style={editorStyles.editableField}>
               <label style={editorStyles.fieldLabel}>Next Week&apos;s Availability Opens</label>
-              <select className="profile-input" value={nextWeekReleaseDay} onChange={e => setNextWeekReleaseDay(e.target.value)} style={{ fontSize: 13 }}>
+              <select className="profile-input" aria-label="Next week release day" value={nextWeekReleaseDay} onChange={e => setNextWeekReleaseDay(e.target.value)} style={{ fontSize: 13 }}>
                 {RELEASE_DAY_OPTIONS.map(d => <option key={d.value} value={d.value}>{d.label}</option>)}
               </select>
               <p style={editorStyles.fieldHint}>Day of the week when next week&apos;s availability calendar opens for voting. If missed, it releases on the next visit that week.</p>
@@ -778,14 +754,14 @@ export default function TeamEditor() {
             <div className="profile-card" style={editorStyles.card}>
               <h3 style={editorStyles.cardTitle}><ExternalLink size={16} /> Quick Links</h3>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <a href={`/teams/${slug}`} target="_blank" rel="noopener noreferrer" style={editorStyles.quickLink}>
+                <a href={`/teams/${t?.slug ?? slug}`} target="_blank" rel="noopener noreferrer" style={editorStyles.quickLink}>
                   <Eye size={14} /> View on Site
                 </a>
               </div>
             </div>
           )}
         </div>
-      </div>
+      </fieldset>
     </div>
   )
 }

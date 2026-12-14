@@ -326,7 +326,7 @@ For the best experience with Elemental's replay viewer, we recommend these Scrim
 3. **Log Generator → Ultimate**: **On** (recommended)
 4. **Log Generator → Match Start**: **On** (required for round detection)
 5. **Log Generator → Damage**: Off (unless needed - high volume)
-6. **Log Generator → Healing**: Off (unless needed - high volume)
+6. **Log Generator → Healing** should be **On** for support analytics. This makes logs larger, but lets the website recover healing when the hero summary reports zero. This affects Juno, Doctrine, Wuyang and support Sombra in observed logs. Enable it on the host before the match and save the preset. Previously recorded summaries alone cannot recover the missing amounts.
 7. **Log Generator → Abilities Used**: Off (high volume, FPS impact)
 
 ---

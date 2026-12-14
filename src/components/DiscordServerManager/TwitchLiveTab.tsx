@@ -151,6 +151,7 @@ const TwitchLiveTab: React.FC = () => {
         method: 'POST',
       })
       const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Failed to refresh Twitch roster')
       await loadStreamers()
       showSuccess(`${result.live} of ${result.total} streamers are live`)
     } catch (err: any) {

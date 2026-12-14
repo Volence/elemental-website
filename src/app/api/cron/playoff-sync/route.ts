@@ -41,7 +41,7 @@ export async function POST(request: Request) {
     }
 
     syncInProgress = false
-    return NextResponse.json(result)
+    return NextResponse.json(result, { status: result.success ? 200 : 502 })
   } catch (error: any) {
     syncInProgress = false
     console.error('[Playoff Sync Cron] Fatal error:', error)

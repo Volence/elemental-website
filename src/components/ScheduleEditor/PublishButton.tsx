@@ -10,7 +10,7 @@ import { publishScheduleAction } from '@/actions/publish-schedule'
  * Button component for publishing schedule to Discord
  * Extracted from ScheduleEditor for better code organization
  */
-export const PublishButton: React.FC = () => {
+export const PublishButton: React.FC<{ expectedLastUpdated?: string | null }> = ({ expectedLastUpdated }) => {
   const { id } = useDocumentInfo()
   const router = useRouter()
   const isModified = useFormModified()
@@ -23,7 +23,7 @@ export const PublishButton: React.FC = () => {
     setShowModal(false)
     setIsPublishing(true)
     try {
-      const result = await publishScheduleAction(Number(id))
+      const result = await publishScheduleAction(Number(id), expectedLastUpdated)
       if (result.success) {
         toast.success('Schedule published to Discord!')
         // Refresh to update the calendarMessageId field in UI
@@ -63,7 +63,7 @@ export const PublishButton: React.FC = () => {
                   The publish action uses saved data from the database.
                 </p>
               ) : (
-                <p>This will post the schedule to the team's <strong>Calendar thread</strong> on Discord.</p>
+                <p>This will post the schedule to the team&apos;s <strong>Calendar thread</strong> on Discord.</p>
               )}
             </div>
             <div className="schedule-editor__modal-actions">

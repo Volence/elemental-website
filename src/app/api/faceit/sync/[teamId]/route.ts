@@ -14,9 +14,9 @@ export async function POST(
 ) {
   try {
     const { teamId: teamIdStr } = await params
-    const teamId = parseInt(teamIdStr)
+    const teamId = Number(teamIdStr)
     
-    if (isNaN(teamId)) {
+    if (!Number.isSafeInteger(teamId) || teamId <= 0) {
       return NextResponse.json(
         { success: false, error: 'Invalid team ID' },
         { status: 400 }

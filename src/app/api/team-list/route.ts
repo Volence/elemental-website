@@ -1,11 +1,12 @@
 /**
- * GET /api/teams
+ * GET /api/team-list
  * Returns a list of teams for use in dropdowns (e.g., scrim upload team selector).
  * Only returns id and name - lightweight for client consumption.
  */
 
 import { NextResponse } from 'next/server'
 import { getPayload } from 'payload'
+import { resolveAccessForUser } from '@/access'
 import configPromise from '@payload-config'
 
 export async function GET(request: Request) {
@@ -17,9 +18,15 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
+    const access = await resolveAccessForUser(payload, user)
+    if (!access || (!access.canManagePeople && access.teamIds.size === 0)) {
+      return NextResponse.json({ teams: [] })
+    }
     const teams = await payload.find({
       collection: 'teams',
-      limit: 100,
+      where: access.canManagePeople ? undefined : { id: { in: [...access.teamIds] } },
+      select: { name: true },
+      pagination: false,
       sort: 'name',
       depth: 0,
     })

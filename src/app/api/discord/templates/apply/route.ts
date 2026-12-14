@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { ensureDiscordClient } from '@/discord/bot'
-import { ChannelType, PermissionFlagsBits, PermissionsBitField } from 'discord.js'
+import { ChannelType, PermissionFlagsBits } from 'discord.js'
+import { channelGroup, validDiscordName } from '@/discord/channelTypes'
+import { withKeyedLock } from '@/utilities/keyedLock'
+import { creationProgress, CreationConflict } from '@/discord/services/creationProgress'
 import { getPayload } from 'payload'
 import configPromise from '@payload-config'
 import { authenticateRequest, requireAdmin } from '@/utilities/apiAuth'
@@ -38,7 +41,7 @@ export async function POST(req: NextRequest) {
       throw e
     }
 
-    if (!templateId || !categoryName) {
+    if (!templateId || !validDiscordName(categoryName)) {
       return NextResponse.json(
         { error: 'templateId and categoryName are required' },
         { status: 400 },
@@ -63,119 +66,71 @@ export async function POST(req: NextRequest) {
 
     const templateData = template.templateData as any
 
-    // Prepare category permission overwrites
-    const categoryPermissionOverwrites: any[] = []
-
-    // If private, deny ViewChannel for @everyone
-    if (isPrivate) {
-      categoryPermissionOverwrites.push({
-        id: guild.roles.everyone.id,
-        type: 0, // Role
-        deny: [PermissionFlagsBits.ViewChannel],
-      })
+    const channels = customizedChannels ?? templateData.channels
+    if (!Array.isArray(channels) || channels.length > 50 || channels.some(c =>
+      !validDiscordName(c?.name) || !channelGroup(c.type) || c.type === ChannelType.GuildCategory)) {
+      return NextResponse.json({ error: 'Check channel types and names (1–100 characters). A category can contain up to 50 channels.' }, { status: 400 })
     }
 
-    // Apply template role permissions to category
-    if (templateData.roles && Array.isArray(templateData.roles)) {
-      await guild.roles.fetch()
-
-      for (const roleTemplate of templateData.roles) {
-        // Find existing role by ID or name
-        let existingRole = roleTemplate.id ? guild.roles.cache.get(roleTemplate.id) : null
-        if (!existingRole && roleTemplate.name) {
-          const templateNameLower = roleTemplate.name.trim().toLowerCase()
-          existingRole = guild.roles.cache.find(
-            r => r.name.trim().toLowerCase() === templateNameLower,
-          )
-        }
-
-        if (!existingRole) {
-          continue
-        }
-
-        // Convert permissions to bitfields
-        if (roleTemplate.permissions) {
-          const allow: bigint[] = []
-          const deny: bigint[] = []
-
-          for (const [perm, value] of Object.entries(roleTemplate.permissions)) {
-            if (value === null || value === undefined) continue
-
-            const permissionFlag = (PermissionFlagsBits as any)[perm]
-            if (!permissionFlag) {
-              console.warn(`[Template] Unknown permission: ${perm}`)
-              continue
-            }
-
-            if (value === true) {
-              allow.push(permissionFlag)
-            } else if (value === false) {
-              deny.push(permissionFlag)
-            }
-          }
-
-          categoryPermissionOverwrites.push({
-            id: existingRole.id,
-            type: 0,
-            allow,
-            deny,
-          })
-        }
+    const everyone = guild.roles.everyone.id
+    const roles = await guild.roles.fetch()
+    const permissions = new Map<string, Record<string, boolean>>()
+    for (const rule of templateData.roles ?? []) {
+      const name = rule.name?.trim().toLowerCase()
+      const matches = roles.filter(r => r.name.trim().toLowerCase() === name)
+      const id = name === '@everyone' ? everyone
+        : roles.get(rule.id)?.id ?? (matches.size === 1 ? matches.first()?.id : undefined)
+      if (!id || permissions.has(id)) {
+        return NextResponse.json({ error: `Cannot uniquely match role "${rule.name || 'unnamed'}". Edit the template for this server.` }, { status: 400 })
       }
+      permissions.set(id, { ...rule.permissions })
     }
+    if (isPrivate) permissions.set(everyone, { ...permissions.get(everyone), ViewChannel: false })
 
-    // Create category
-    const category = await guild.channels.create({
-      name: categoryName,
-      type: ChannelType.GuildCategory,
-      permissionOverwrites: categoryPermissionOverwrites.length > 0 ? categoryPermissionOverwrites : undefined,
-      reason: `Created from template: ${template.name}`,
-    })
-
-    // Create channels from template
-    const createdChannels: any[] = []
-
-    // Use customized channels if provided, otherwise use template channels
-    const channelsToCreate = customizedChannels || templateData.channels
-
-    if (channelsToCreate && Array.isArray(channelsToCreate)) {
-      for (const channelTemplate of channelsToCreate) {
-        // Create channel WITHOUT per-channel permission overwrites
-        // Channels in a category automatically inherit the category's permissions
-        // This prevents old role permissions from the source category being applied
-        const channel = await guild.channels.create({
-          name: channelTemplate.name,
-          type: channelTemplate.type,
-          parent: category.id,
-          position: channelTemplate.position,
-          // Note: No permissionOverwrites - channels inherit from category
-          reason: `Created from template: ${template.name}`,
-        })
-
-        createdChannels.push({
-          id: channel.id,
-          name: channel.name,
-          type: channel.type,
-        })
-
-        // Rate limit protection
-        await new Promise(resolve => setTimeout(resolve, 500))
+    const permissionOverwrites: Array<{ id: string; type: 0; allow: bigint[]; deny: bigint[] }> = []
+    for (const [id, rules] of permissions) {
+      const allow: bigint[] = [], deny: bigint[] = []
+      for (const [name, enabled] of Object.entries(rules)) {
+        if (enabled == null) continue
+        // Legacy templates used CreatePosts for the forum SendMessages permission.
+        const flag = PermissionFlagsBits[(name === 'CreatePosts' ? 'SendMessages' : name) as keyof typeof PermissionFlagsBits]
+        if (typeof flag !== 'bigint' || typeof enabled !== 'boolean') {
+          return NextResponse.json({ error: `Invalid permission: ${name}` }, { status: 400 })
+        }
+        if (name === 'CreatePosts' && rules.SendMessages != null) continue
+        ;(enabled ? allow : deny).push(flag)
       }
+      permissionOverwrites.push({ id, type: 0 as const, allow, deny })
     }
 
-    return NextResponse.json({
-      success: true,
-      category: {
-        id: category.id,
-        name: category.name,
-      },
-      channels: createdChannels,
+    const name = categoryName.trim()
+    const plan = channels.map(c => ({ name: c.name.trim(), type: c.type }))
+    const key = `discord-template:${guildId}:${name.toLowerCase()}`
+    return await withKeyedLock(key, async () => {
+      const progress = await creationProgress(payload, key, { templateId, name, plan, permissions: [...permissions] })
+      const existing = await guild.channels.fetch()
+      if (!progress.ids.category && existing.some(c => c?.type === ChannelType.GuildCategory && c.name.toLowerCase() === name.toLowerCase())) {
+        throw new CreationConflict('A category with this name already exists. Check the server or choose a different name.')
+      }
+      const reason = `Created from template: ${template.name}`
+      const category = await progress.step('category', id => {
+        const c = existing.get(id)
+        return c?.type === ChannelType.GuildCategory && c.name === name ? c : null
+      }, () => guild.channels.create({ name, type: ChannelType.GuildCategory, permissionOverwrites, reason }))
+      const createdChannels = []
+      for (const [index, spec] of plan.entries()) {
+        const channel = await progress.step(`channel-${index}`, id => {
+          const c = existing.get(id)
+          return c && c.type === spec.type && c.parentId === category.id ? c : null
+        }, () => guild.channels.create({ ...spec, parent: category.id, reason }))
+        createdChannels.push({ id: channel.id, name: channel.name, type: channel.type })
+      }
+      await progress.finish()
+      return NextResponse.json({ success: true, category: { id: category.id, name }, channels: createdChannels })
     })
-  } catch (error: any) {
-    console.error('Error applying template:', error)
-    return NextResponse.json(
-      { error: error.message || 'Internal server error' },
-      { status: 500 },
-    )
+  } catch (error) {
+    const message = (error as Error).message
+    if (error instanceof CreationConflict) return NextResponse.json({ error: message }, { status: 409 })
+    return NextResponse.json({ error: `Setup incomplete. ${message} Retry with the same settings to resume.` }, { status: 502 })
   }
 }

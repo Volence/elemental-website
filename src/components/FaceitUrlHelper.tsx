@@ -15,6 +15,7 @@ const FaceitUrlHelper: React.FC = () => {
   const [url, setUrl] = useState('')
   const [error, setError] = useState<React.ReactNode>('')
   const [success, setSuccess] = useState<React.ReactNode>('')
+  const lookup = React.useRef(0)
   const [championshipStatus, setChampionshipStatus] = useState<React.ReactNode>('')
   const { dispatchFields } = useForm()
 
@@ -22,6 +23,7 @@ const FaceitUrlHelper: React.FC = () => {
    * Attempt to auto-fetch the Championship ID from FACEIT via our server-side proxy.
    */
   const lookupChampionshipId = async (seasonId: string, stageId?: string, conferenceId?: string) => {
+    const version = ++lookup.current
     setChampionshipStatus(<><Search size={12} /> Looking up Championship ID...</>)
 
     try {
@@ -32,39 +34,32 @@ const FaceitUrlHelper: React.FC = () => {
       const response = await fetch(`/api/faceit/lookup-championship?${params}`)
       const data = await response.json()
 
+      if (version !== lookup.current) return false
+      if (!response.ok) throw new Error(data.error || 'Could not look up the championship.')
       if (response.ok && data.championshipId && dispatchFields) {
         dispatchFields({
           type: 'UPDATE',
           path: 'championshipId',
           value: data.championshipId,
         })
+        if (!stageId && data.stageId) dispatchFields({ type: 'UPDATE', path: 'stageId', value: data.stageId })
         const details = [data.regionName, data.divisionName, data.conferenceName].filter(Boolean).join(' → ')
         setChampionshipStatus(<><CheckCircle size={12} /> Championship ID found and filled in! ({details || 'auto-detected'})</>)
         return true
       }
     } catch (err) {
-      console.error('[FaceitUrlHelper] Championship lookup failed:', err)
+      if (version !== lookup.current) return false
+      setError((err as Error).message)
     }
-
-    // Lookup failed - show fallback instructions
     setChampionshipStatus('')
-    setError(prev => {
-      const fallback = (<>
-        <AlertTriangle size={12} /> Could not auto-detect Championship ID. To find it manually:
-        {"\n"}1. Open the FACEIT standings page in your browser
-        {"\n"}2. Open DevTools → Network tab (F12)
-        {"\n"}3. Look for a request to "seasons/tree" in the API calls
-        {"\n"}4. In the response JSON, find "championship_id" under your stage/conference
-        {"\n"}5. Copy the UUID and paste it into the Championship ID field below
-      </>)
-      return prev ? <>{prev}<br /><br />{fallback}</> : fallback
-    })
+    setSuccess('')
     return false
   }
 
   const handleParse = async () => {
     setError('')
     setSuccess('')
+    ++lookup.current
     setChampionshipStatus('')
 
     if (!url.trim()) {
@@ -133,6 +128,8 @@ const FaceitUrlHelper: React.FC = () => {
 
       // If we got a Season ID but no Championship ID from the URL, try to auto-fetch it
       if (extractedSeasonId && !alreadyHasChampionship) {
+        dispatchFields?.({ type: 'UPDATE', path: 'championshipId', value: '' })
+        if (!extractedStageId) dispatchFields?.({ type: 'UPDATE', path: 'stageId', value: '' })
         await lookupChampionshipId(extractedSeasonId, extractedStageId || undefined, extractedConferenceId || undefined)
       }
     } else {
@@ -146,7 +143,7 @@ const FaceitUrlHelper: React.FC = () => {
         <Link size={12} /> Quick Fill from FaceIt URL
       </h3>
       <p className="faceit-url-helper__description">
-        Paste any FaceIt URL (league, championship, standings, or team page) to automatically extract available IDs.
+        Paste a FACEIT standings or championship link. Include the stage and conference when available.
       </p>
 
       <div className="faceit-url-helper__input-group">
@@ -154,8 +151,8 @@ const FaceitUrlHelper: React.FC = () => {
           type="text"
           value={url}
           onChange={(e) => setUrl(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && handleParse()}
-          placeholder="https://www.faceit.com/en/teams/..."
+          onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); handleParse() } }}
+          placeholder="Paste a FACEIT link"
           className="faceit-url-helper__input"
         />
         <button
@@ -192,7 +189,6 @@ const FaceitUrlHelper: React.FC = () => {
         <ul>
           <li><strong>League Standings:</strong> /league/[NAME]/[LEAGUE-ID]/[SEASON-ID]/standings?stage=...</li>
           <li><strong>Championship:</strong> URLs containing /championships/[ID]</li>
-          <li><strong>Team page:</strong> https://www.faceit.com/en/teams/[ID]</li>
         </ul>
         <p className="faceit-url-helper__formats-tip">
           <Lightbulb size={14} /> Tip: The standings URL is best! It contains league, season, and stage IDs all in one.
@@ -237,7 +233,7 @@ export const TeamUrlHelper: React.FC = () => {
       setSuccess(<><CheckCircle size={12} /> Team ID extracted and filled in!</>)
       setUrl('')
     } else {
-      setError(<><XCircle size={12} /> Could not extract team ID from this URL. Please use the team's FaceIt profile URL.</>)
+      setError(<><XCircle size={12} /> Could not extract team ID from this URL. Please use the team’s FACEIT profile URL.</>)
     }
   }
 
@@ -247,7 +243,7 @@ export const TeamUrlHelper: React.FC = () => {
         <Link size={12} /> Quick Fill Team ID from URL
       </h3>
       <p className="faceit-url-helper__description">
-        Paste the team's FaceIt profile URL to automatically extract the Team ID.
+        Paste the team’s FACEIT profile URL to automatically extract the Team ID.
       </p>
 
       <div className="faceit-url-helper__input-group">
@@ -255,7 +251,7 @@ export const TeamUrlHelper: React.FC = () => {
           type="text"
           value={url}
           onChange={(e) => setUrl(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && handleParse()}
+          onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); handleParse() } }}
           placeholder="https://www.faceit.com/en/teams/bc03efbc-725a-42f2-8acb-c8ee9783c8ae"
           className="faceit-url-helper__input"
         />

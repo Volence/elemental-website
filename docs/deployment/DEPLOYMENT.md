@@ -2,6 +2,16 @@
 
 This guide will help you deploy your Elemental website to an Oracle Cloud server with a domain from Porkbun.
 
+## Releasing an update to the existing server
+
+The [production workflow](../../.github/workflows/deploy.yml) runs on pushes to main or a manual dispatch. It tests the handoff, builds the ARM64 image with npm ci, and sends [the release script](../../scripts/release-container.sh) to the server with the exact image digest. Keep package-lock.json in sync with package.json. Run `node --test tests/release/container.test.mjs` locally to simulate failures without Docker or SSH.
+
+The temporary container on port 3001 uses the live database with schema push disabled. Its readiness check reads the columns needed by login, scheduling, FACEIT, scrims and PUGs. It skips bot startup, timer recovery and seeding. A failed probe leaves the old instance serving traffic. Check the server logs and apply any required database migrations separately.
+
+After the probe passes, the old instance stops before the new one starts on port 3000. Expect a brief interruption. The live readiness check also waits for the Discord gateway when a token is configured. A failed startup or readiness check restores the previous container. This restores the application only. Database writes and external posts are outside the rollback.
+
+If a host interruption leaves a container named `elemental-website-payload-previous`, inspect both containers and the status of port 3000 before retrying. The workflow preserves that fallback until the interruption is resolved.
+
 ## Prerequisites
 
 - Oracle Cloud server (Ubuntu/Debian recommended)

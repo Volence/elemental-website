@@ -25,8 +25,8 @@ export interface RolloverInputs {
 
 export async function loadRolloverInputs(payload: Payload): Promise<RolloverInputs> {
   const [teams, leagues] = await Promise.all([
-    payload.find({ collection: 'teams', limit: 500, depth: 1, overrideAccess: true }),
-    payload.find({ collection: 'faceit-leagues', limit: 200, depth: 0, overrideAccess: true }),
+    payload.find({ collection: 'teams', pagination: false, depth: 1, overrideAccess: true }),
+    payload.find({ collection: 'faceit-leagues', pagination: false, depth: 0, overrideAccess: true }),
   ])
   const teamInputs: RolloverTeamInput[] = teams.docs.map((t: any) => ({
     id: t.id,
@@ -43,6 +43,7 @@ export async function loadRolloverInputs(payload: Payload): Promise<RolloverInpu
     name: l.name,
     seasonId: l.seasonId || null,
     stageId: l.stageId || null,
+    championshipId: l.championshipId || null,
     isActive: l.isActive === true,
     seasonNumber: typeof l.seasonNumber === 'number' ? l.seasonNumber : null,
   }))
@@ -92,9 +93,10 @@ export async function buildPlanForSeason(payload: Payload, seasonId: string): Pr
     subscriptions: new Map(),
     leagueId: FACEIT_LEAGUE_ID,
   })
+  if (!leaguesOnly.leagues.length) throw new Error('No regular-season championships are published for this season yet.')
   const subscriptions = process.env.FACEIT_API_KEY ? await loadSubscriptions(leaguesOnly.leagues, fetchers, warnings) : null
+  if (warnings.length) throw new Error('Registration lookup incomplete. ' + warnings.join(', '))
   const plan = buildRolloverPlan({ season, tree, teams: teamInputs, existingLeagues: leagueInputs, subscriptions, leagueId: FACEIT_LEAGUE_ID })
-  plan.warnings.push(...warnings)
   return plan
 }
 
@@ -105,7 +107,9 @@ export async function buildPlanForSeason(payload: Payload, seasonId: string): Pr
  */
 const REGISTRATION_TTL_MS = 10 * 60 * 1000
 let cached: { at: number; seasonId: string; plan: RolloverPlan } | null = null
-let inflight: Promise<RolloverPlan> | null = null
+let inflight: { seasonId: string, promise: Promise<RolloverPlan> } | null = null
+let lookupError: string | null = null
+let retryAt = 0
 
 export async function getLatestSeasonPlan(payload: Payload, refresh = false): Promise<{ plan: RolloverPlan; checkedAt: string } | null> {
   const detection = await detectFaceitSeasons(payload)
@@ -114,22 +118,29 @@ export async function getLatestSeasonPlan(payload: Payload, refresh = false): Pr
   if (!refresh && cached && cached.seasonId === seasonId && Date.now() - cached.at < REGISTRATION_TTL_MS) {
     return { plan: cached.plan, checkedAt: new Date(cached.at).toISOString() }
   }
-  if (!inflight) {
-    inflight = buildPlanForSeason(payload, seasonId)
-      .then((plan) => {
-        cached = { at: Date.now(), seasonId, plan }
+  if (inflight?.seasonId !== seasonId) {
+    const promise = buildPlanForSeason(payload, seasonId)
+      .then(plan => {
+        if (inflight?.promise === promise) {
+          cached = { at: Date.now(), seasonId, plan }
+          lookupError = null
+        }
         return plan
       })
       .finally(() => {
-        inflight = null
+        if (inflight?.promise === promise) inflight = null
       })
+    inflight = { seasonId, promise }
   }
-  const plan = await inflight
+  const plan = await inflight.promise
   return { plan, checkedAt: new Date(cached?.at ?? Date.now()).toISOString() }
 }
 
 export function invalidateLatestSeasonPlan(): void {
   cached = null
+  retryAt = 0
+  inflight = null
+  lookupError = null
 }
 
 /**
@@ -139,13 +150,15 @@ export function invalidateLatestSeasonPlan(): void {
  */
 let background: Promise<void> | null = null
 
-export function peekLatestSeasonPlan(payload: Payload, refresh = false): { plan: RolloverPlan | null; checkedAt: string | null; pending: boolean } {
+export function peekLatestSeasonPlan(payload: Payload, refresh = false): { plan: RolloverPlan | null; checkedAt: string | null; pending: boolean; error: string | null } {
   const fresh = !!cached && Date.now() - cached.at < REGISTRATION_TTL_MS
-  if ((!fresh || refresh) && !background) {
+  if (((!fresh && Date.now() >= retryAt) || refresh) && !background) {
     // Set synchronously so this very response can report pending: true
     background = getLatestSeasonPlan(payload, true)
       .then(() => undefined)
       .catch((err) => {
+        retryAt = Date.now() + 60_000
+        lookupError = (err as Error).message
         console.error('[FaceitRolloverLoad] background registration lookup failed:', (err as Error).message)
       })
       .finally(() => {
@@ -156,5 +169,6 @@ export function peekLatestSeasonPlan(payload: Payload, refresh = false): { plan:
     plan: cached?.plan ?? null,
     checkedAt: cached ? new Date(cached.at).toISOString() : null,
     pending: !!background,
+    error: lookupError,
   }
 }

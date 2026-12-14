@@ -1,3 +1,4 @@
+import { validDiscordName } from '@/discord/channelTypes'
 import { NextRequest, NextResponse } from 'next/server'
 import { ensureDiscordClient } from '@/discord/bot'
 import { ChannelType } from 'discord.js'
@@ -13,8 +14,8 @@ export async function POST(request: NextRequest) {
   try {
     const { name, type, parentId, serverId } = await request.json()
 
-    if (!name) {
-      return NextResponse.json({ error: 'Channel name is required' }, { status: 400 })
+    if (!validDiscordName(name) || ![0, 2, 15].includes(type)) {
+      return NextResponse.json({ error: 'Enter a name of 1–100 characters and select text, voice or forum.' }, { status: 400 })
     }
 
     const client = await ensureDiscordClient()
@@ -34,17 +35,16 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Guild not found' }, { status: 404 })
     }
 
-    // Map type number to ChannelType
-    let channelType = ChannelType.GuildText
-    if (type === 2) {
-      channelType = ChannelType.GuildVoice
-    } else if (type === 15) {
-      channelType = ChannelType.GuildForum
+    if (parentId != null) {
+      const parent = (await guild.channels.fetch()).get(parentId)
+      if (parent?.type !== ChannelType.GuildCategory) {
+        return NextResponse.json({ error: 'Choose a category in the selected server.' }, { status: 400 })
+      }
     }
 
     const channel = await guild.channels.create({
-      name,
-      type: channelType,
+      name: name.trim(),
+      type,
       parent: parentId || null,
     })
 

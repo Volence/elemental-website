@@ -1,5 +1,6 @@
 'use client'
 
+import { withOrgPrefix } from '@/utilities/teamName'
 import React from 'react'
 import Link from 'next/link'
 
@@ -16,9 +17,9 @@ const MatchTitleCell: React.FC<{ rowData: any }> = ({ rowData }) => {
     const opponent = rowData?.opponent || 'TBD'
     
     if (teamName && opponent !== 'TBD') {
-      title = `ELMT ${teamName} vs ${opponent}`
+      title = `${withOrgPrefix(teamName)} vs ${opponent}`
     } else if (teamName) {
-      title = `ELMT ${teamName} vs TBD`
+      title = `${withOrgPrefix(teamName)} vs TBD`
     } else if (opponent !== 'TBD') {
       title = `ELMT vs ${opponent}`
     } else {

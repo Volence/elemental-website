@@ -41,7 +41,7 @@ const FaceitBulkSync: React.FC = () => {
 
       const data = await response.json()
 
-      if (response.ok && data.success) {
+      if (response.ok && data.summary) {
         setResults(data)
         setProgress('')
       } else {
@@ -91,7 +91,7 @@ const FaceitBulkSync: React.FC = () => {
               {results.success ? <CheckCircle size={12} /> : <XCircle size={12} />}
             </span>
             <span>
-              {results.success ? 'Sync Complete' : 'Sync Failed'}
+              {results.success ? 'Sync Complete' : results.summary?.successful ? 'Partially Synced' : 'Sync Failed'}
             </span>
           </div>
 

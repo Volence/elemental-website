@@ -9,6 +9,7 @@ interface TeamInfo {
   name: string
   brandingPrimary?: string | null
   brandingSecondary?: string | null
+  hasExistingLinks?: boolean
   discordProvisioned?: boolean
   discordTeamRoleId?: string | null
   discordAccessRoleId?: string | null
@@ -31,16 +32,19 @@ interface ProvisionResult {
     accessColor: string
     note: string
   }
+  missingSharedRoles?: string[]
   error?: string
 }
 
 interface ProvisionTeamTabProps {
   onAlert: (title: string, message: string, type: 'success' | 'error' | 'info' | 'warning') => void
+  serverName: string
   serverId?: string
 }
 
-export default function ProvisionTeamTab({ onAlert, serverId }: ProvisionTeamTabProps) {
+export default function ProvisionTeamTab({ onAlert, serverId, serverName }: ProvisionTeamTabProps) {
   const [teams, setTeams] = useState<TeamInfo[]>([])
+  const [loadError, setLoadError] = useState(false)
   const [loading, setLoading] = useState(true)
   const [selectedTeamId, setSelectedTeamId] = useState<number | null>(null)
   const [emoji, setEmoji] = useState('⚡')
@@ -55,27 +59,30 @@ export default function ProvisionTeamTab({ onAlert, serverId }: ProvisionTeamTab
 
   const fetchTeams = async () => {
     setLoading(true)
+    setLoadError(false)
     try {
-      const response = await fetch('/api/teams?limit=100&depth=0&sort=name', {
+      const response = await fetch('/api/teams?pagination=false&depth=0&sort=name', {
         credentials: 'include',
       })
-      if (response.ok) {
-        const data = await response.json()
-        setTeams(
-          data.docs.map((t: any) => ({
-            id: t.id,
-            name: t.name,
-            brandingPrimary: t.brandingPrimary,
-            brandingSecondary: t.brandingSecondary,
-            discordProvisioned: t.discordProvisioned || false,
-            discordTeamRoleId: t.discordTeamRoleId,
-            discordAccessRoleId: t.discordAccessRoleId,
-            discordCategoryId: t.discordCategoryId,
-            discordEmoji: t.discordEmoji,
-          })),
-        )
-      }
+      if (!response.ok) throw new Error('Failed to load teams')
+      const data = await response.json()
+      setTeams(
+        data.docs.map((t: any) => ({
+          id: t.id,
+          name: t.name,
+          brandingPrimary: t.brandingPrimary,
+          brandingSecondary: t.brandingSecondary,
+          discordProvisioned: t.discordProvisioned || false,
+          hasExistingLinks: Boolean(t.discordTeamRoleId || t.discordAccessRoleId || t.discordCategoryId ||
+            Object.values(t.discordThreads || {}).some(Boolean)),
+          discordTeamRoleId: t.discordTeamRoleId,
+          discordAccessRoleId: t.discordAccessRoleId,
+          discordCategoryId: t.discordCategoryId,
+          discordEmoji: t.discordEmoji,
+        })),
+      )
     } catch (error) {
+      setLoadError(true)
       console.error('Failed to fetch teams:', error)
     } finally {
       setLoading(false)
@@ -150,6 +157,7 @@ export default function ProvisionTeamTab({ onAlert, serverId }: ProvisionTeamTab
     }
   }
 
+  if (loadError) return <p role="alert">Could not load teams. <button onClick={fetchTeams}>Retry</button></p>
   if (loading) {
     return <div className="loading-state">Loading teams...</div>
   }
@@ -188,13 +196,14 @@ export default function ProvisionTeamTab({ onAlert, serverId }: ProvisionTeamTab
           <div className="provision-form__field provision-form__field--team">
             <label>Select Team</label>
             <select
+              disabled={provisioning}
               value={selectedTeamId || ''}
               onChange={(e) => {
                 const id = e.target.value ? Number(e.target.value) : null
                 setSelectedTeamId(id)
                 setResult(null)
                 const team = teams.find((t) => t.id === id)
-                if (team?.discordEmoji) setEmoji(team.discordEmoji)
+                setEmoji(team?.discordEmoji || '⚡')
               }}
             >
               <option value="">Choose a team...</option>
@@ -221,6 +230,7 @@ export default function ProvisionTeamTab({ onAlert, serverId }: ProvisionTeamTab
             <label>Category Emoji</label>
             <input
               type="text"
+              disabled={provisioning}
               value={emoji}
               onChange={(e) => setEmoji(e.target.value)}
               placeholder="⚡"
@@ -348,12 +358,11 @@ export default function ProvisionTeamTab({ onAlert, serverId }: ProvisionTeamTab
             )}
 
             {/* Already provisioned warning */}
-            {selectedTeam.discordProvisioned && (
+            {(selectedTeam.discordProvisioned || selectedTeam.hasExistingLinks) && (
               <div className="provision-preview__warning">
                 <AlertTriangle size={14} />
                 <span>
-                  This team is already provisioned. Running again will create duplicate roles and
-                  channels.
+                  This team already has Discord links. Check its role, category and thread IDs in Teams.
                 </span>
               </div>
             )}
@@ -361,7 +370,7 @@ export default function ProvisionTeamTab({ onAlert, serverId }: ProvisionTeamTab
             <button
               className="provision-button"
               onClick={handleProvision}
-              disabled={provisioning || !selectedTeam.brandingPrimary}
+              disabled={provisioning || selectedTeam.discordProvisioned || selectedTeam.hasExistingLinks || !selectedTeam.brandingPrimary}
             >
               {provisioning ? (
                 <>
@@ -385,6 +394,9 @@ export default function ProvisionTeamTab({ onAlert, serverId }: ProvisionTeamTab
             <h4>Provisioning Complete!</h4>
           </div>
 
+          {!!result.missingSharedRoles?.length && (
+            <p role="alert">These shared roles were missing and did not receive permissions on {serverName}. {result.missingSharedRoles.join(', ')}</p>
+          )}
           <div className="provision-result__section">
             <h5>Roles Created</h5>
             <div className="provision-result__item">
@@ -574,13 +586,13 @@ export default function ProvisionTeamTab({ onAlert, serverId }: ProvisionTeamTab
           }
         >
           <div className="provision-confirm-content">
-            <p>This will create the following on Discord:</p>
+            <p>Create the following in <strong>{serverName}</strong>. If setup was interrupted, existing progress will be reused.</p>
             <ul>
               <li><strong>Role:</strong> Team {selectedTeam.name}</li>
               <li><strong>Role:</strong> {selectedTeam.name} Access</li>
               <li><strong>Category:</strong> {emoji}|====== T. {selectedTeam.name} ======|{emoji}</li>
               <li><strong>7 channels</strong> with permissions</li>
-              <li><strong>6 forum posts</strong> auto-saved to team record</li>
+              <li><strong>6 forum posts</strong> with the four scheduling threads linked to the team</li>
             </ul>
           </div>
         </Modal>

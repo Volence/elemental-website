@@ -109,7 +109,10 @@ Open **Teams**, pick your team, and check the cards:
 - **Basic Info**: name, region, slug, bio, emoji and the **Active** switch. A team shows on elmt.gg/teams when it is active and has a name and slug.
 - **Rating**: the team's FACEIT division as text, e.g. "FACEIT Advanced", "FACEIT Intermediate", "FACEIT Open", or an SR like "4.2K". It sets the card colour and sort order.
 - **Logo**: pick an image from the Files library (ask Graphics if yours is not there).
-- **Staff** and **Roster**: managers, coaches, captains, players with roles, and subs. Every entry links to a **Person** record; search by name or Discord member, and pick **New** to create someone who is not in the system yet. That link is what gives players a profile page and stats.
+- Use **Staff** to set managers, coaches, captains and the co-captain. A staff member can also be a player.
+- Use the **Roster** shortcut beside **Save Changes** to jump to the player lists. Search by name or Discord ID. Picking a Discord member marked **New** creates a linked person.
+- Choose **To subs** or **To active** to move someone. Choose a game role for each new active player. The arrows change the display order. A player can appear in only one list.
+- Press **Save Changes** and check for **Saved**. If another editor changed the same list, your draft stays on screen. Copy any changes you want to keep before choosing **Reload team**.
 - **Scheduling**, **Discord Threads** and **Time Blocks**: the role preset, timezone, release day, the four thread IDs the bot posts into, and the time slots players vote on.
 FaceIt league setup is done by an admin from the FaceIt hub; tell them when your team registers.
     `, ['Open Teams', '/admin/teams']),
@@ -204,7 +207,11 @@ export const PRODUCTION_GUIDE: DefaultGuide = {
   audience: { departments: { production: true } },
   sections: [
     S('signups', 'Sign up for matches', `
-**Departments > Production > Staff Signups** lists upcoming time slots. Press **Sign Up** on a slot, tick **I can observe**, **I can produce** or **I can cast** (and your casting style), and submit. You are marked available for every match at that time; a manager assigns you to specific matches later. **My Assignments** at the top is what you are actually on. A warning triangle means the match was rescheduled and signups were reset.
+Open **Departments > Production > Staff Signups**. When several weeks are available, use **Broadcast week (ET)** to narrow the list. Weeks run Monday through Sunday in Eastern time. Start times appear in your local time zone.
+
+Press **Sign Up** once per time slot. Choose any roles you can cover and your casting style if applicable. You volunteer for every match at that time. Use **Edit roles** to change your choices or remove a role under **Pending Signups** to withdraw.
+
+Check **My Assignments** for the match a lead picked for you. **Awaiting schedule** means you have a role but the match hasn't been added to the broadcast schedule yet. Ask your lead to release an assignment if you can no longer make it. A warning triangle marks a reschedule that reset signups.
     `, ['Open Staff Signups', '/admin/globals/production-dashboard?tab=signups']),
     S('workboard', 'The production workboard', `
 Production tasks (overlays, prep, requests) live on the **Workboard** tab. Drag cards across **Backlog**, **In Progress**, **Review** and **Complete**. **Request from** Graphics or Video sends work to their board.
@@ -213,8 +220,10 @@ Production tasks (overlays, prep, requests) live on the **Workboard** tab. Drag 
 **Weekly View** shows this week's team matches and org events. Edit opponents, lobby codes and priority in place. **Generate This Week** creates match slots from tournament templates (it also deletes past unscheduled slots), and **Sync** refreshes team-to-tournament links after bulk assignments. FACEIT matches arrive on their own through the sync; templates are only for manually scheduled tournaments.
     `, ['Open Weekly View', '/admin/globals/production-dashboard?tab=weekly']),
     S('assign', 'Managers: assign staff and build the schedule', `
-- **Assignment**: click a name to assign, the cross to unassign. Coverage is computed: **full** needs an observer, a producer and two casters.
-- **Schedule Builder**: tick matches with coverage to put them on the broadcast schedule, preview the staff and public posts, then **Post to Discord**. Later changes to staff, times or lobbies update the Discord posts automatically. Ticking a tournament slot converts it into a confirmed match, which cannot be undone from that screen.
+- In **Assignment**, click a name to assign someone or the cross to unassign them. Each match needs an observer, a producer and two different casters for full coverage.
+- In **Schedule Builder**, choose the broadcast week and tick matches with coverage. Ticking a tournament slot confirms it as a match. You cannot undo that conversion from this screen.
+- Review the staff and public previews before using **Post to Discord**. Updating a post replaces its match list with the preview. **All upcoming weeks** can include multiple weeks. Later changes to assignments, times or lobbies update the posted matches automatically.
+- Once a previous week's post exists, the bot checks for selected matches from Monday at 10 AM Eastern. The automatic post includes only upcoming selections through Sunday of that broadcast week.
 Channels for those posts are set by an admin under **Settings**.
     `, ['Open Assignment', '/admin/globals/production-dashboard?tab=assignment']),
     S('bulk', 'Managers: tournament slots and templates', `

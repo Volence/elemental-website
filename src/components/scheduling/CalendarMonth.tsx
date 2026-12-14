@@ -1,5 +1,7 @@
 'use client'
 
+import { calendarDateKeys, dateFromKey, toDateKey, weekBounds } from '@/utilities/weeklyCalendars'
+
 import React, { useState, useMemo, useCallback } from 'react'
 import { ChevronLeft, ChevronRight, Calendar, Check, HelpCircle, Save, Loader2 } from 'lucide-react'
 import { useSchedule } from './ScheduleContext'
@@ -21,23 +23,18 @@ export function CalendarMonth() {
     for (const schedule of recentSchedules) {
       const s = schedule as any
       if (!s.dateRange?.start || !s.dateRange?.end) continue
-      const start = new Date(s.dateRange.start)
-      const end = new Date(s.dateRange.end)
-      const current = new Date(start)
-      while (current <= end) {
-        const key = current.toISOString().split('T')[0]
+      for (const key of calendarDateKeys(s.dateRange.start, s.dateRange.end)) {
         if (!map[key]) map[key] = { hasCalendar: false, hasScrim: false, hasOutcome: false }
         map[key].hasCalendar = true
-        current.setDate(current.getDate() + 1)
       }
       if (s.schedule?.days) {
-        const rangeStart = new Date(s.dateRange.start)
+        const rangeStart = dateFromKey(s.dateRange.start)
         for (let i = 0; i < s.schedule.days.length; i++) {
           const day = s.schedule.days[i]
           if (!day.enabled) continue
           const dayDate = new Date(rangeStart)
           dayDate.setDate(dayDate.getDate() + i)
-          const dateKey = day.isoDate || dayDate.toISOString().split('T')[0]
+          const dateKey = day.isoDate || toDateKey(dayDate)
           if (!map[dateKey]) continue
           const hasScrim = (day.blocks || []).some((b: any) => b.scrim?.opponent)
           if (hasScrim) map[dateKey].hasScrim = true
@@ -54,7 +51,7 @@ export function CalendarMonth() {
     const month = currentMonth.getMonth()
     const firstDay = new Date(year, month, 1)
     const lastDay = new Date(year, month + 1, 0)
-    const startPad = firstDay.getDay()
+    const startPad = (firstDay.getDay() + 6) % 7
     const days: (Date | null)[] = []
     for (let i = 0; i < startPad; i++) days.push(null)
     for (let d = 1; d <= lastDay.getDate(); d++) {
@@ -77,11 +74,11 @@ export function CalendarMonth() {
   const goToday = () => setCurrentMonth(new Date(new Date().getFullYear(), new Date().getMonth(), 1))
 
   const monthLabel = currentMonth.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
-  const today = new Date().toISOString().split('T')[0]
+  const today = toDateKey(new Date())
 
   const getWeekKey = (week: (Date | null)[]) => {
     const firstDay = week.find(d => d !== null)
-    return firstDay ? firstDay.toISOString().split('T')[0] : ''
+    return firstDay ? weekBounds(firstDay).mondayStr : ''
   }
 
   const toggleWeek = (weekKey: string) => {
@@ -91,8 +88,8 @@ export function CalendarMonth() {
   const weekHasSchedule = useCallback((weekStartDate: Date) => {
     const weekEnd = new Date(weekStartDate)
     weekEnd.setDate(weekEnd.getDate() + 6)
-    const startStr = weekStartDate.toISOString().split('T')[0]
-    const endStr = weekEnd.toISOString().split('T')[0]
+    const startStr = toDateKey(weekStartDate)
+    const endStr = toDateKey(weekEnd)
     return (recentSchedules as any[]).some(s => {
       if (!s.dateRange?.start || !s.dateRange?.end) return false
       return s.dateRange.start.split('T')[0] <= endStr && s.dateRange.end.split('T')[0] >= startStr
@@ -107,16 +104,16 @@ export function CalendarMonth() {
           <h3 className="cal-month__title">Schedule Calendar</h3>
         </div>
         <div className="cal-month__nav">
-          <button className="cal-month__nav-btn" onClick={prevMonth}><ChevronLeft size={18} /></button>
+          <button className="cal-month__nav-btn" aria-label="Previous month" onClick={prevMonth}><ChevronLeft size={18} /></button>
           <span className="cal-month__month-label">{monthLabel}</span>
-          <button className="cal-month__nav-btn" onClick={nextMonth}><ChevronRight size={18} /></button>
+          <button className="cal-month__nav-btn" aria-label="Next month" onClick={nextMonth}><ChevronRight size={18} /></button>
           <button className="cal-month__today-btn" onClick={goToday}>Today</button>
         </div>
       </div>
 
       <div className="cal-month__grid">
         <div className="cal-month__weekdays">
-          {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(d => (
+          {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => (
             <div key={d} className="cal-month__weekday">{d}</div>
           ))}
         </div>
@@ -134,7 +131,7 @@ export function CalendarMonth() {
               >
                 {week.map((day, di) => {
                   if (!day) return <div key={di} className="cal-month__day cal-month__day--empty"></div>
-                  const dateKey = day.toISOString().split('T')[0]
+                  const dateKey = toDateKey(day)
                   const info = scheduleDateMap[dateKey]
                   const isToday = dateKey === today
                   return (
@@ -150,10 +147,10 @@ export function CalendarMonth() {
                 })}
               </div>
               {isExpanded && weekKey && (() => {
-                const weekStart = new Date(weekKey)
+                const weekStart = dateFromKey(weekKey)
                 const weekEnd = new Date(weekStart)
                 weekEnd.setDate(weekEnd.getDate() + 6)
-                const isPast = weekEnd < new Date(today)
+                const isPast = weekEnd < dateFromKey(today)
                 const hasSchedule = weekHasSchedule(weekStart)
                 return (
                   <div className="cal-month__week-detail">
@@ -184,7 +181,7 @@ function FutureAvailabilityForm({ weekStart, onClose }: { weekStart: Date; onClo
     const dates: string[] = []
     const current = new Date(weekStart)
     for (let i = 0; i < 7; i++) {
-      dates.push(current.toISOString().split('T')[0])
+      dates.push(toDateKey(current))
       current.setDate(current.getDate() + 1)
     }
     return dates
@@ -249,8 +246,8 @@ function FutureAvailabilityForm({ weekStart, onClose }: { weekStart: Date; onClo
         body: JSON.stringify({
           teamId: team.id,
           type: 'pre-availability',
-          startDate: weekStart.toISOString().split('T')[0],
-          endDate: weekEnd.toISOString().split('T')[0],
+          startDate: toDateKey(weekStart),
+          endDate: toDateKey(weekEnd),
           selections: cleanSelections,
         }),
       })

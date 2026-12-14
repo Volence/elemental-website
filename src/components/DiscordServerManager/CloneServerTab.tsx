@@ -1,5 +1,6 @@
 'use client'
 
+import { useConfirm } from '@/components/ConfirmDialog'
 import React, { useState } from 'react'
 
 interface SourceRole { id: string; name: string; managed: boolean; isEveryone: boolean }
@@ -23,6 +24,8 @@ const channelGlyph = (type: number): string => {
 }
 
 const CloneServerTab = () => {
+  const confirm = useConfirm()
+  const [targets, setTargets] = useState<Array<{guildId: string; name: string}>>([])
   const [targetGuildId, setTargetGuildId] = useState('')
   const [source, setSource] = useState<Source | null>(null)
   const [loading, setLoading] = useState(false)
@@ -45,6 +48,9 @@ const CloneServerTab = () => {
   const intervalRef = React.useRef<ReturnType<typeof setInterval> | null>(null)
 
   React.useEffect(() => {
+    fetch('/api/discord/bot-guilds').then(r => r.json()).then(data => {
+      if (data.guilds) setTargets(data.guilds.filter((g: { isPrimary: boolean }) => !g.isPrimary))
+    }).catch(() => setError('Could not load server names. Enter the target server ID.'))
     return () => {
       if (intervalRef.current) clearInterval(intervalRef.current)
     }
@@ -97,7 +103,18 @@ const CloneServerTab = () => {
     setExpanded(next)
   }
 
+  const busy = status === 'running' || status === 'pending'
   const startClone = async () => {
+    if (busy) return
+    const target = targets.find(t => t.guildId === targetGuildId)?.name || targetGuildId
+    if (!await confirm({
+      title: `Clone into ${target}?`,
+      message: `Copy ${roleIds.size} roles and ${channelIds.size} channels from the primary server to ${target} (${targetGuildId}).${includeSettings ? ' This also updates server settings.' : ''}`,
+      confirmLabel: 'Start clone',
+    })) return
+    setStatus('pending')
+    setReport([])
+    setProgress(null)
     setError(null)
     try {
       const selection = {
@@ -116,9 +133,9 @@ const CloneServerTab = () => {
       const data = await res.json()
       if (!data.success) throw new Error(data.error)
       setJobId(data.jobId)
-      setStatus('pending')
       pollStatus(data.jobId)
     } catch (e: any) {
+      setStatus(null)
       setError(e.message)
     }
   }
@@ -129,11 +146,13 @@ const CloneServerTab = () => {
         const res = await fetch(`/api/discord/server/clone-status?jobId=${id}`)
         const data = await res.json()
         if (!data.success) {
+          setStatus('unknown')
           setError(data.error || 'Lost track of the clone job')
           if (intervalRef.current) clearInterval(intervalRef.current)
           intervalRef.current = null
           return
         }
+        if (data.status === 'failed') setError(data.error || 'Clone failed')
         setStatus(data.status)
         setProgress(data.progress)
         setReport(data.report || [])
@@ -156,14 +175,17 @@ const CloneServerTab = () => {
       </p>
 
       <div className="clone-server-tab__target-row">
-        <input
-          type="text"
-          placeholder="Target server (guild) ID"
-          value={targetGuildId}
-          onChange={(e) => setTargetGuildId(e.target.value)}
-          className="clone-server-tab__target-input"
-        />
-        <button className="clone-server-tab__load-btn" onClick={loadSource} disabled={loading}>
+        {targets.length ? (
+          <select className="clone-server-tab__target-input" aria-label="Target server" disabled={busy}
+            value={targetGuildId} onChange={e => setTargetGuildId(e.target.value)}>
+            <option value="">Choose destination server</option>
+            {targets.map(t => <option key={t.guildId} value={t.guildId}>{t.name} ({t.guildId})</option>)}
+          </select>
+        ) : (
+          <input type="text" placeholder="Target server (guild) ID" value={targetGuildId} disabled={busy}
+            onChange={e => setTargetGuildId(e.target.value.trim())} className="clone-server-tab__target-input" />
+        )}
+        <button className="clone-server-tab__load-btn" onClick={loadSource} disabled={loading || busy}>
           {loading ? 'Loading…' : 'Load source structure'}
         </button>
       </div>
@@ -229,10 +251,12 @@ const CloneServerTab = () => {
                     {isExpanded && (
                       <div className="clone-server-tab__channels">
                         {c.channels.map((ch) => (
-                          <div key={ch.id} className="clone-server-tab__channel-row">
+                          <label key={ch.id} className="clone-server-tab__channel-row">
+                            <input type="checkbox" checked={channelIds.has(ch.id)} disabled={!categoryIds.has(c.id)}
+                              onChange={() => toggle(channelIds, ch.id, setChannelIds)} />
                             <span className="clone-server-tab__channel-glyph">{channelGlyph(ch.type)}</span>
                             <span className="clone-server-tab__channel-name">{ch.name}</span>
-                          </div>
+                          </label>
                         ))}
                       </div>
                     )}
@@ -257,9 +281,9 @@ const CloneServerTab = () => {
           <button
             className="clone-server-tab__start-btn"
             onClick={startClone}
-            disabled={!targetGuildId || status === 'running' || status === 'pending'}
+            disabled={!targetGuildId || busy}
           >
-            Start clone
+            {busy ? 'Cloning…' : 'Start clone'}
           </button>
         </div>
       )}
@@ -271,6 +295,9 @@ const CloneServerTab = () => {
           </p>
           {progress?.rolesTotal != null && <p>Roles: {progress.rolesDone}/{progress.rolesTotal}</p>}
           {progress?.channelsTotal != null && <p>Channels: {progress.channelsDone}/{progress.channelsTotal}</p>}
+          {report.some(item => item.outcome === 'failed') && (
+            <p role="alert">{report.filter(item => item.outcome === 'failed').length} items failed. See the report for details.</p>
+          )}
           {report.length > 0 && (
             <details className="clone-server-tab__report">
               <summary>Report ({report.length} items)</summary>

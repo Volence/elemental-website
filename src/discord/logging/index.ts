@@ -16,7 +16,7 @@ import { pruneStoredMessages } from './messageStore'
  * Self-contained logging module entry point. Designed to be extractable: the only
  * dependencies are a connected Client and a Payload instance. `now` is injectable for tests.
  */
-export function setupLogging(client: Client, payload: Payload, now: () => number = () => Date.now()): void {
+export function setupLogging(client: Client, payload: Payload, now: () => number = () => Date.now()): () => void {
   attachMessageHandlers(client, payload)
   attachMemberHandlers(client, payload, now)
   attachStructureHandlers(client, payload)
@@ -24,8 +24,8 @@ export function setupLogging(client: Client, payload: Payload, now: () => number
 
   // Retention sweep for the DB message store (see messageStore.ts) - shortly after
   // boot, then every 6 hours. setupLogging runs once per process.
-  setTimeout(() => void pruneStoredMessages(payload, now()), 60_000)
-  setInterval(() => void pruneStoredMessages(payload, now()), 6 * 3600_000)
+  const firstPrune = setTimeout(() => void pruneStoredMessages(payload, now()), 60_000)
+  const repeatPrune = setInterval(() => void pruneStoredMessages(payload, now()), 6 * 3600_000)
 
   // Global username / display-name / avatar changes -> each shared guild's profile channel.
   client.on(Events.UserUpdate, async (oldU, newU) => {
@@ -87,4 +87,8 @@ export function setupLogging(client: Client, payload: Payload, now: () => number
   client.on(Events.ShardReady, async () => {
     await postHeartbeat(client, payload, now())
   })
+  return () => {
+    clearTimeout(firstPrune)
+    clearInterval(repeatPrune)
+  }
 }

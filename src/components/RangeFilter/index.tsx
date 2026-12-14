@@ -19,6 +19,7 @@ interface RangeFilterProps {
 export default function RangeFilter({ value, onChange }: RangeFilterProps) {
   return (
     <select
+      aria-label="Analytics date range"
       value={value}
       onChange={e => onChange(e.target.value as RangeValue)}
       style={{

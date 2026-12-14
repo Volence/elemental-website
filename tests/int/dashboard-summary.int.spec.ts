@@ -55,3 +55,9 @@ describe('isOverdue', () => {
     expect(isOverdue({ dueDate: null, status: 'backlog' }, now)).toBe(false)
   })
 })
+
+it('keeps date-only tasks open through their due day while timed deadlines expire', () => {
+  const now = new Date(2026, 11, 13, 21).getTime()
+  expect(isOverdue({ dueDate: '2026-12-13T00:00:00.000Z', status: 'backlog' }, now)).toBe(false)
+  expect(isOverdue({ dueDate: new Date(2026, 11, 13, 18, 30).toISOString(), status: 'backlog' }, now)).toBe(true)
+})

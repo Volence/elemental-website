@@ -9,6 +9,7 @@ import type { Task, Person, Media } from '@/payload-types'
 import { Calendar, Download, Paperclip, Save, Send, Trash2, Upload, X } from 'lucide-react'
 import { dueDateInputValue, dueTimeInputValue, composeDueDate } from '@/utilities/taskDueDate'
 import { lexicalToPlainText, plainTextToLexical } from '@/utilities/lexicalText'
+import { fetchAllDocs } from '@/admin-kit/fetchAll'
 import { formatRelative, getPersonLabel } from '@/admin-kit'
 import { DEPT_NAMES, STATUS_OPTIONS, PRIORITY_OPTIONS, assignablePeopleQuery } from './constants'
 import { SOCIAL_POST_TYPES, SOCIAL_PLATFORMS } from '@/utilities/socialPostTypes'
@@ -19,6 +20,7 @@ interface TaskModalProps {
   isOpen: boolean
   onClose: () => void
   onSave: () => void
+  onPlanPost?: () => void
   isRequest?: boolean
   requestedByDepartment?: string
   /** Pre-fill the due date (YYYY-MM-DD) when creating from a calendar day */
@@ -30,6 +32,7 @@ interface TaskModalProps {
     priority: string
     postType: string
     platform: string
+    attachments: Task['attachments']
   }>
 }
 
@@ -45,6 +48,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
   isOpen,
   onClose,
   onSave,
+  onPlanPost,
   isRequest = false,
   requestedByDepartment,
   initialDueDate,
@@ -127,38 +131,31 @@ export const TaskModal: React.FC<TaskModalProps> = ({
         requestNotes: '',
       })
       setSelectedAssignees([])
-      setAttachments([])
+      setAttachments((initialValues?.attachments || []).filter(a => a.file).map(a => ({ file: a.file!, label: a.label })))
       setComments([])
       setNewComment('')
     }
   }, [task, initialDueDate, initialValues, isOpen])
 
+  const [peopleState, setPeopleState] = useState<'loading' | 'ready' | 'failed'>('loading')
+  const [retry, setRetry] = useState(0)
+  const effectiveDepartment = task?.department || department
   useEffect(() => {
-    // Fetch users for assignment - filtered by department
-    const fetchUsers = async () => {
-      try {
-        // An existing task keeps its owning department even when opened from the requester's board.
-        const assigneeDepartment = task ? (task.department as string) : department
-        // Titles grant departments too, so this cannot filter on the extra-access flag alone -
-        // a Social Media Lead has the department without departments.isSocialMediaStaff set.
-        const filter = assignablePeopleQuery(assigneeDepartment)
-        let url = `${serverURL}/api/people?limit=100&sort=name`
-        if (filter) url += `&${filter}`
-
-        const res = await fetch(url, {
-          credentials: 'include',
-        })
-        const data = await res.json()
-        setUsers(data.docs || [])
-      } catch (err) {
-        console.error('Failed to fetch users:', err)
-      }
-    }
-
-    if (isOpen) {
-      fetchUsers()
-    }
-  }, [isOpen, serverURL, department, task])
+    if (!isOpen) return
+    const controller = new AbortController()
+    const { signal } = controller
+    setUsers([])
+    setPeopleState('loading')
+    const filter = assignablePeopleQuery(effectiveDepartment)
+    fetchAllDocs<Person>(`${serverURL}/api/people?depth=0&sort=name,id&select[name]=true&${filter}`, { init: { signal } })
+      .then(people => {
+        if (signal.aborted) return
+        setUsers(people)
+        setPeopleState('ready')
+      })
+      .catch(() => { if (!signal.aborted) setPeopleState('failed') })
+    return () => controller.abort()
+  }, [isOpen, serverURL, effectiveDepartment, retry])
 
   // Upload file to Media collection
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -260,11 +257,16 @@ export const TaskModal: React.FC<TaskModalProps> = ({
   }
 
   // Existing tasks keep their own department; new ones take it from the board
-  const effectiveDepartment = task ? (task.department as string) : department
   const isSocialMedia = effectiveDepartment === 'social-media'
 
+  const requestFrom = task?.requestedByDepartment || requestedByDepartment
+  const busy = saving || uploading || postingComment
   const handleSubmit = async () => {
 
+    if (effectiveDepartment === 'events' && formData.addToGlobalCalendar && !formData.dueDate) {
+      toast.error('Choose a due date or turn off calendar publishing.')
+      return
+    }
     if (!formData.title.trim()) {
       toast.error('Title is required')
       return
@@ -442,21 +444,27 @@ export const TaskModal: React.FC<TaskModalProps> = ({
 
   return (
     <div className="workboard-modal-overlay" onClick={onClose}>
-      <div className="workboard-modal" onClick={(e) => e.stopPropagation()}>
+      <div className="workboard-modal" role="dialog" aria-modal="true" aria-labelledby="workboard-task-title" onClick={(e) => e.stopPropagation()}>
         <div className="workboard-modal__header">
           <div className="workboard-modal__header-title">
-            <h2>{task ? 'Edit Task' : isRequest ? <><Send size={12} /> New Request</> : 'New Task'}</h2>
-            {isRequest && requestedByDepartment && (
+            <h2 id="workboard-task-title">{task ? 'Edit Task' : isRequest ? <><Send size={12} /> New Request</> : 'New Task'}</h2>
+            {requestFrom && (
               <span className="workboard-modal__request-badge">
-                Request from {DEPT_NAMES[requestedByDepartment] || requestedByDepartment}
+                {DEPT_NAMES[requestFrom]} → {DEPT_NAMES[effectiveDepartment]}
               </span>
             )}
           </div>
-          <button className="workboard-modal__close" onClick={onClose}>
+          <button aria-label="Close task" className="workboard-modal__close" onClick={onClose}>
             <X size={16} />
           </button>
         </div>
 
+        {onPlanPost && <div className="workboard-modal__plan">
+          <button type="button" className="workboard-modal__btn workboard-modal__btn--secondary" disabled={busy} onClick={onPlanPost}>
+            Plan social post
+          </button>
+          <small>Start a draft with the saved title and files. The original request stays complete.</small>
+        </div>}
         {/* Using div instead of form to avoid nested form error with Payload */}
         <div className="workboard-modal__form">
           <div className="workboard-modal__field">
@@ -576,12 +584,15 @@ export const TaskModal: React.FC<TaskModalProps> = ({
                 />
                 <span><Calendar size={14} /> Show on Public Calendar</span>
               </label>
-              <small>When enabled, this event will appear on the public calendar and Discord</small>
+              <small>{formData.addToGlobalCalendar && !formData.dueDate ? 'Choose a due date to publish this event.' : 'Also lists this event on the Discord calendar. Uncheck to remove the linked event.'}</small>
             </div>
           )}
 
           <div className="workboard-modal__field">
-            <label>Assigned To</label>
+            <label>Assigned to · {DEPT_NAMES[effectiveDepartment]}</label>
+            {peopleState === 'loading' && <small>Loading people…</small>}
+            {peopleState === 'ready' && !users.length && <small>No department members found.</small>}
+            {peopleState === 'failed' && <span role="alert">Could not load people. <button type="button" onClick={() => setRetry(v => v + 1)}>Retry</button></span>}
             <div className="workboard-modal__assignees">
               {users.map((user) => (
                 <label key={user.id} className="workboard-modal__assignee-option">
@@ -590,7 +601,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
                     checked={selectedAssignees.includes(user.id)}
                     onChange={() => handleAssigneeToggle(user.id)}
                   />
-                  <span>{user.name || user.email}</span>
+                  <span>{user.name || `Person #${user.id}`}</span>
                 </label>
               ))}
             </div>
@@ -718,6 +729,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
               {/* Upload button */}
               <div className="workboard-modal__upload-area">
                 <input
+                  disabled={busy}
                   ref={fileInputRef}
                   type="file"
                   multiple
@@ -743,7 +755,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
                   <button
                     type="button"
                     className="workboard-modal__btn workboard-modal__btn--danger"
-                    disabled={saving}
+                    disabled={busy}
                     onClick={handleDeleteClick}
                     title="Delete this task permanently (admins and staff managers)"
                   >
@@ -753,7 +765,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
                 <button
                   type="button"
                   className="workboard-modal__btn workboard-modal__btn--archive"
-                  disabled={saving}
+                  disabled={busy}
                   onClick={handleArchive}
                   title={task.archived ? 'Unarchive this task' : 'Archive this task'}
                 >
@@ -774,10 +786,10 @@ export const TaskModal: React.FC<TaskModalProps> = ({
               <button
                 type="button"
                 className="workboard-modal__btn workboard-modal__btn--primary"
-                disabled={saving || uploading}
+                disabled={busy}
                 onClick={handleSubmit}
               >
-                {saving ? 'Saving...' : task ? 'Update Task' : 'Create Task'}
+                {saving ? 'Saving...' : task ? 'Update Task' : isRequest ? 'Send Request' : 'Create Task'}
               </button>
             </div>
           </div>

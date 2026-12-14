@@ -4,6 +4,7 @@ import configPromise from '@payload-config'
 import { logError } from '@/utilities/errorLogger'
 
 let client: Client | null = null
+let connecting: Client | null = null
 let initializationPromise: Promise<Client | null> | null = null
 // Set by shutdownDiscordBot (the deploy-handoff route) - while true, ensureDiscordClient
 // deliberately returns null instead of reusing a stale initializationPromise that still
@@ -22,12 +23,18 @@ export async function ensureDiscordClient(): Promise<Client | null> {
   if (client) return client
   if (initializationPromise) return initializationPromise
 
-  // Start initialization
-  initializationPromise = initializeDiscordBot()
-  return initializationPromise
+  const pending = connect()
+  initializationPromise = pending
+  try {
+    return await pending
+  } finally {
+    if (initializationPromise === pending) initializationPromise = null
+  }
 }
 
-export async function initializeDiscordBot(): Promise<Client | null> {
+export const initializeDiscordBot = ensureDiscordClient
+
+async function connect(): Promise<Client | null> {
   // Skip initialization if required env vars are missing
   const token = process.env.DISCORD_BOT_TOKEN
   const guildId = process.env.DISCORD_GUILD_ID
@@ -37,13 +44,7 @@ export async function initializeDiscordBot(): Promise<Client | null> {
     return null
   }
 
-  // Return existing client if already initialized
-  if (client) {
-    return client
-  }
-
-
-  client = new Client({
+  const candidate = new Client({
     intents: [
       GatewayIntentBits.Guilds,
       GatewayIntentBits.GuildMembers,
@@ -73,7 +74,7 @@ export async function initializeDiscordBot(): Promise<Client | null> {
   })
 
   // Ready event
-  client.once(Events.ClientReady, (readyClient) => {
+  candidate.once(Events.ClientReady, (readyClient) => {
     readyClient.user.setPresence({
       activities: [{ name: 'Elemental Esports', type: ActivityType.Watching }],
       status: 'online',
@@ -81,7 +82,7 @@ export async function initializeDiscordBot(): Promise<Client | null> {
   })
 
   // Error handling
-  client.on('error', (error) => {
+  candidate.on('error', (error) => {
     console.error('❌ Discord client error:', error)
     getPayload({ config: configPromise }).then((payload) =>
       logError(payload, {
@@ -93,19 +94,21 @@ export async function initializeDiscordBot(): Promise<Client | null> {
     ).catch(() => {})
   })
 
-  // Login
+  // Publish only the client that finished its own login. A handoff can
+  // invalidate this attempt and start another before login settles.
+  connecting = candidate
   try {
-    await client.login(token)
+    await candidate.login(token)
+    if (connecting !== candidate || shutdownRequested) return null
+    client = candidate
+    return candidate
   } catch (error) {
-    console.error('❌ Failed to login to Discord:', error)
-    // Reset module state so a later call retries cleanly instead of being stuck on a
-    // zombie client (never logged in) or a stale in-flight promise that already rejected.
-    client = null
-    initializationPromise = null
+    if (connecting !== candidate) return null
+    try { await candidate.destroy() } catch { /* preserve login error */ }
     throw error
+  } finally {
+    if (connecting === candidate) connecting = null
   }
-
-  return client
 }
 
 /**
@@ -122,16 +125,18 @@ export async function shutdownDiscordBot(): Promise<void> {
   // Disconnect from the gateway FIRST and unconditionally - this is the one thing the
   // deploy handoff must not fail at. It runs before the dynamic imports below so an
   // import ever rejecting can't leave the old bot still connected.
-  if (client) {
-    await client.destroy()
-    client = null
-  }
+  const previous = client ?? connecting
+  client = null
+  connecting = null
+  await previous?.destroy()
   // Dynamic import (not a static one) to avoid a module-load-time circular import with
   // ./handlers/interactions, which itself imports getDiscordClient from this file.
   const { resetInteractionHandlers } = await import('./handlers/interactions')
   resetInteractionHandlers()
   const { stopPollNotificationPolling } = await import('./handlers/poll-handlers')
   stopPollNotificationPolling()
+  const { stopDiscordServices } = await import('./services/runtime')
+  stopDiscordServices()
 }
 
 /** Undo a handoff shutdown so the bot can be re-initialized. Called by /api/discord/init

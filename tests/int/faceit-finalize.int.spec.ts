@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest'
-import { buildArchivedMatches } from '@/utilities/faceitFinalize'
+import { describe, it, expect, vi } from 'vitest'
+import { buildArchivedMatches, finalizeLeague } from '@/utilities/faceitFinalize'
 
 const ME = 'ft-me'
 const matches = [
@@ -25,4 +25,21 @@ describe('buildArchivedMatches', () => {
   it('de-duplicates by FACEIT match id', () => {
     expect(out.filter((m) => m.faceitMatchId === 'm1').length).toBe(1)
   })
+})
+
+
+it('does not turn a missing winner into a loss or use today for a missing date', () => {
+  const unresolved = { ...matches[0], winner: null }
+  const rows = buildArchivedMatches([unresolved, { ...unresolved, origin: { id: 'invalid' } }], ME, new Map())
+  expect(rows.map(row => row.result)).toEqual(['pending'])
+})
+
+it('leaves a league active when one team cannot be archived', async () => {
+  const payload = { find: async () => ({ docs: [{ id: 7, faceitTeamId: ME }] }), update: vi.fn() }
+  const result = await finalizeLeague(payload as any, { id: 8, name: 'Test', championshipId: 'cup' }, {
+    fetchMatches: async () => { throw new Error('Unavailable') },
+    fetchStandingsTeamNames: vi.fn(), fetchTeamName: vi.fn(),
+  })
+  expect(result.errors[0]).toContain('Unavailable')
+  expect(payload.update).not.toHaveBeenCalled()
 })

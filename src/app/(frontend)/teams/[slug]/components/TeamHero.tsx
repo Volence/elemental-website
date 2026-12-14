@@ -1,3 +1,4 @@
+import { withOrgPrefix } from '@/utilities/teamName'
 import React from 'react'
 import { MapPin, Star, Trophy } from 'lucide-react'
 import { TeamLogo } from '@/components/TeamLogo'
@@ -74,7 +75,7 @@ export function TeamHero({
           {/* Team Info */}
           <div className="flex-1 text-center md:text-left">
             <h1 className="text-5xl md:text-7xl font-black mb-6 tracking-tight text-shadow-hero">
-              ELMT {name}
+              {withOrgPrefix(name)}
             </h1>
 
             {(region || rating) && (

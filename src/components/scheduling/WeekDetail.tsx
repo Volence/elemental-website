@@ -1,5 +1,8 @@
 'use client'
 
+import { hasResponded } from '@/lib/availability/merge-response'
+import { toDateKey } from '@/utilities/weeklyCalendars'
+
 import React, { useMemo } from 'react'
 import { Users, Swords, Trophy } from 'lucide-react'
 import { useSchedule } from './ScheduleContext'
@@ -45,8 +48,8 @@ export function WeekDetail({ weekStart }: WeekDetailProps) {
   const matchingSchedule = useMemo(() => {
     const weekEnd = new Date(weekStart)
     weekEnd.setDate(weekEnd.getDate() + 6)
-    const weekStartStr = weekStart.toISOString().split('T')[0]
-    const weekEndStr = weekEnd.toISOString().split('T')[0]
+    const weekStartStr = toDateKey(weekStart)
+    const weekEndStr = toDateKey(weekEnd)
 
     return (recentSchedules as any[]).find(s => {
       if (!s.dateRange?.start || !s.dateRange?.end) return false
@@ -69,7 +72,7 @@ export function WeekDetail({ weekStart }: WeekDetailProps) {
   const votes = matchingSchedule.votes || []
   const days = schedule?.days || []
   const enabledDays = days.filter((d: any) => d.enabled)
-  const responseCount = responses.length || (votes.length > 0 ? new Set(votes.flatMap((v: any) => (v.voters || []).map((p: any) => p.id))).size : 0)
+  const responseCount = responses.filter(hasResponded).length || (votes.length > 0 ? new Set(votes.flatMap((v: any) => (v.voters || []).map((p: any) => p.id))).size : 0)
 
   return (
     <div className="week-detail">

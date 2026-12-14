@@ -29,6 +29,6 @@ describe('workboard request messages', () => {
   it('completion message goes back to the requester with the board link', () => {
     const msg = buildRequestCompletedMessage(task)
     expect(msg).toContain('**Graphics** completed your request')
-    expect(msg).toContain('?task=42')
+    expect(msg).toContain('social-media-settings?tab=workboard&task=42')
   })
 })

@@ -1,3 +1,5 @@
+import { ACTIVE_LOBBY_STATUSES, blocksNewLobby } from '@/pug/lobbyBlocking'
+import { roleLabel } from './roles'
 import { EmbedBuilder, type ChatInputCommandInteraction } from 'discord.js'
 import { getPayload } from 'payload'
 import configPromise from '@payload-config'
@@ -14,20 +16,18 @@ export async function handlePugStatus(interaction: ChatInputCommandInteraction):
     limit: 1,
   })
 
-  if (users.docs.length === 0) {
-    await interaction.editReply('❌ No account linked to your Discord.')
+  if (!users.docs[0] || users.docs[0].isInactive || users.docs[0].mergedInto) {
+    await interaction.editReply('❌ No active account linked to your Discord.')
     return
   }
 
   const userId = (users.docs[0] as any).id
 
-  const lobbyPlayer = await prisma.pugLobbyPlayer.findFirst({
-    where: {
-      userId,
-      lobby: { status: { in: ['OPEN', 'READY', 'DRAFTING', 'MAP_VOTE', 'BANNING', 'IN_PROGRESS', 'REPORTING'] } },
-    },
-    include: { lobby: true },
+  const memberships = await prisma.pugLobbyPlayer.findMany({
+    where: { userId, lobby: { status: { in: [...ACTIVE_LOBBY_STATUSES] } } },
+    include: { lobby: true }, orderBy: { lobbyId: 'desc' },
   })
+  const lobbyPlayer = memberships.find(m => blocksNewLobby(m.lobby)) ?? memberships[0]
 
   if (!lobbyPlayer) {
     await interaction.editReply('You are not currently in any active lobby.')
@@ -39,7 +39,7 @@ export async function handlePugStatus(interaction: ChatInputCommandInteraction):
     .setTitle(`PUG #${lobby.lobbyNumber}`)
     .setDescription(`Status: **${lobby.status}**\n${lobby.tier === 'invite' ? 'Invite Tier' : 'Open Tier'}`)
     .addFields(
-      { name: 'Your Role', value: lobbyPlayer.assignedRole ?? lobbyPlayer.queuedRoles.join(', '), inline: true },
+      { name: 'Your Role', value: lobbyPlayer.assignedRole ? roleLabel(lobbyPlayer.assignedRole) : lobbyPlayer.queuedRoles.map(roleLabel).join(', ') || 'TBD', inline: true },
       { name: 'Team', value: lobbyPlayer.team?.toString() ?? 'TBD', inline: true },
     )
     .setURL(`https://elmt.gg/pugs/lobby/${lobby.id}`)

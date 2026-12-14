@@ -6,7 +6,7 @@ import { readCloneSource } from './cloneSource'
 import {
   filterSource,
   orderRolesForStamp,
-  buildOverwrites,
+  clonePermissions,
   findByName,
   type CloneSelection,
 } from './clonePlan'
@@ -65,8 +65,11 @@ export async function runCloneJob(jobId: string, targetGuildId: string, selectio
     await save('running')
 
     for (const role of rolesToStamp) {
-      const existing = findByName(Array.from(target.roles.cache.values()), role.name)
-      if (existing) {
+      const matches = target.roles.cache.filter(r => r.name.toLowerCase() === role.name.toLowerCase())
+      const existing = matches.first()
+      if (matches.size > 1 || existing?.managed || rolesToStamp.some(r => r.id !== role.id && r.name.toLowerCase() === role.name.toLowerCase())) {
+        report.push({ kind: 'role', name: role.name, outcome: 'failed', detail: 'Duplicate or managed role name' })
+      } else if (existing) {
         roleIdMap.set(role.id, existing.id)
         report.push({ kind: 'role', name: role.name, outcome: 'skipped', detail: 'name exists' })
       } else {
@@ -104,7 +107,11 @@ export async function runCloneJob(jobId: string, targetGuildId: string, selectio
           targetChannelsByType(ChannelType.GuildCategory),
           category.name,
         )
-        if (existingCat) {
+        if (targetChannelsByType(ChannelType.GuildCategory).filter(c => c.name.toLowerCase() === category.name.toLowerCase()).length > 1 ||
+            filtered.categories.some(c => c.id !== category.id && c.name.toLowerCase() === category.name.toLowerCase())) {
+          categoryFailed = true
+          report.push({ kind: 'category', name: category.name, outcome: 'failed', detail: 'Duplicate category name' })
+        } else if (existingCat) {
           parentId = existingCat.id
           report.push({ kind: 'category', name: category.name, outcome: 'skipped', detail: 'name exists' })
         } else {
@@ -112,7 +119,7 @@ export async function runCloneJob(jobId: string, targetGuildId: string, selectio
             const createdCat = await target.channels.create({
               name: category.name,
               type: ChannelType.GuildCategory,
-              permissionOverwrites: buildOverwrites(category.overwrites, roleIdMap).map((o) => ({
+              permissionOverwrites: clonePermissions(category.overwrites, roleIdMap).map((o) => ({
                 id: o.id,
                 allow: BigInt(o.allow),
                 deny: BigInt(o.deny),
@@ -149,7 +156,7 @@ export async function runCloneJob(jobId: string, targetGuildId: string, selectio
               type: channel.type,
               parent: parentId ?? undefined,
               topic: channel.topic ?? undefined,
-              permissionOverwrites: buildOverwrites(channel.overwrites, roleIdMap).map((o) => ({
+              permissionOverwrites: clonePermissions(channel.overwrites, roleIdMap).map((o) => ({
                 id: o.id,
                 allow: BigInt(o.allow),
                 deny: BigInt(o.deny),

@@ -20,7 +20,6 @@ interface Category {
 
 interface CategoryItemProps {
   category: Category
-  index: number
   onRename: (id: string, newName: string) => Promise<void>
   onDelete: (id: string, name: string) => void
   onCopyId: (id: string, label: string) => void
@@ -31,13 +30,12 @@ interface CategoryItemProps {
   onChannelClone: (id: string, name: string) => void
   onChannelCopyId: (id: string, label: string) => void
   onRefresh: () => void
-  onReorder: (fromIndex: number, toIndex: number) => void
-  onChannelReorder: (categoryId: string, fromIndex: number, toIndex: number) => void
+  onReorder: (fromId: string, toId: string) => void
+  onChannelReorder: (categoryId: string, fromId: string, toId: string) => void
 }
 
 export const CategoryItem: React.FC<CategoryItemProps> = ({
   category,
-  index,
   onRename,
   onDelete,
   onCopyId,
@@ -63,6 +61,8 @@ export const CategoryItem: React.FC<CategoryItemProps> = ({
       try {
         await onRename(category.id, editValue)
         setIsEditing(false)
+      } catch {
+        // The parent reports the error. Keep the draft for correction.
       } finally {
         setIsSaving(false)
       }
@@ -77,8 +77,9 @@ export const CategoryItem: React.FC<CategoryItemProps> = ({
   }
 
   const handleDragStart = (e: React.DragEvent) => {
+    e.stopPropagation()
     e.dataTransfer.effectAllowed = 'move'
-    e.dataTransfer.setData('categoryIndex', index.toString())
+    e.dataTransfer.setData('category-id', category.id)
     setIsDragging(true)
   }
 
@@ -88,6 +89,8 @@ export const CategoryItem: React.FC<CategoryItemProps> = ({
   }
 
   const handleDragOver = (e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes('category-id')) return
+    e.stopPropagation()
     e.preventDefault()
     e.dataTransfer.dropEffect = 'move'
     setDragOver(true)
@@ -99,10 +102,9 @@ export const CategoryItem: React.FC<CategoryItemProps> = ({
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault()
-    const fromIndex = parseInt(e.dataTransfer.getData('categoryIndex'))
-    if (fromIndex !== index && !isNaN(fromIndex)) {
-      onReorder(fromIndex, index)
-    }
+    e.stopPropagation()
+    const source = e.dataTransfer.getData('category-id')
+    if (source && source !== category.id) onReorder(source, category.id)
     setDragOver(false)
   }
 
@@ -215,18 +217,17 @@ export const CategoryItem: React.FC<CategoryItemProps> = ({
             </button>
           </div>
         ) : (
-          category.channels.map((channel, channelIndex) => (
+          category.channels.map((channel) => (
             <ChannelItem
               key={channel.id}
               channel={channel}
               categoryId={category.id}
-              index={channelIndex}
               onRename={onChannelRename}
               onDelete={onChannelDelete}
               onClone={onChannelClone}
               onCopyId={onChannelCopyId}
               onRefresh={onRefresh}
-              onReorder={(fromIndex, toIndex) => onChannelReorder(category.id, fromIndex, toIndex)}
+              onReorder={(fromId, toId) => onChannelReorder(category.id, fromId, toId)}
             />
           ))
         )}

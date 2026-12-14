@@ -1,3 +1,4 @@
+import { withOrgPrefix } from '@/utilities/teamName'
 import type { Metadata } from 'next'
 import { mergeOpenGraph } from '@/utilities/mergeOpenGraph'
 import Image from 'next/image'
@@ -202,7 +203,7 @@ export default async function HomePage() {
               <h2 className="text-4xl md:text-5xl font-bold mb-4 tracking-tight">Upcoming Matches</h2>
               <div className="w-24 h-1 bg-gradient-to-r from-cyan-400 via-pink-500 to-purple-500 mx-auto mb-6 shadow-[0_0_20px_rgba(236,72,153,0.4)]" />
               <p className="text-lg text-muted-foreground max-w-2xl mx-auto">
-                Don't miss our next scheduled matches
+                Don’t miss our next scheduled matches
               </p>
             </div>
             
@@ -255,7 +256,7 @@ export default async function HomePage() {
                         )}
                         <div className="flex-1">
                           <div className="font-bold text-lg mb-1">
-                            ELMT {team?.name || ''} vs {match.opponent}
+                            {withOrgPrefix(team?.name || '')} vs {match.opponent}
                           </div>
                           <div className="flex items-center gap-2 text-sm text-muted-foreground flex-wrap">
                             <div className="flex items-center gap-1">

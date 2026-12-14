@@ -1,5 +1,7 @@
 'use client'
 
+import { formatScrimDate } from '@/components/ScrimShared/date'
+
 /**
  * Scrim Analytics landing dashboard - /admin/scrim-dashboard
  *
@@ -145,7 +147,7 @@ export default function ScrimAnalyticsDashboard() {
                     >
                       <span style={{ color: SCRIM_COLORS.textPrimary, fontWeight: 600 }}>{s.name}</span>
                       <span style={{ display: 'flex', gap: 14, fontSize: 12, color: SCRIM_COLORS.textMuted }}>
-                        <span>{new Date(s.date).toLocaleDateString()}</span>
+                        <span>{formatScrimDate(s.date)}</span>
                         <span>{s.mapCount} map{s.mapCount === 1 ? '' : 's'}</span>
                         <span style={{ color: wins >= losses ? SCRIM_COLORS.green : SCRIM_COLORS.red, fontWeight: 700 }}>
                           {wins}W {losses}L

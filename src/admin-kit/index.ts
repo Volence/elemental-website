@@ -30,3 +30,5 @@ export { fetchAllDocs } from './fetchAll'
 export type { DialogA11yProps } from './DialogA11y'
 export * from './format'
 export * as tokens from './tokens'
+
+export { PagedAdminTable, useListFilter } from './PagedAdminTable'

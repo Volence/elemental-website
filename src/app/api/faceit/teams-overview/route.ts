@@ -25,19 +25,20 @@ import type { FaceitTeamRow, FaceitOverviewLeague } from '@/utilities/faceitTeam
 
 async function buildOverview(payload: Payload, refresh: boolean) {
   const [teams, leagues] = await Promise.all([
-    payload.find({ collection: 'teams', limit: 500, depth: 0, overrideAccess: true, sort: 'name' }),
-    payload.find({ collection: 'faceit-leagues', limit: 200, depth: 0, overrideAccess: true, sort: '-seasonNumber' }),
+    payload.find({ collection: 'teams', pagination: false, depth: 0, overrideAccess: true, sort: 'name' }),
+    payload.find({ collection: 'faceit-leagues', pagination: false, depth: 0, overrideAccess: true, sort: '-seasonNumber' }),
   ])
   const seasonIds = teams.docs.map((t: any) => t.currentFaceitSeason).filter((id: any) => typeof id === 'number')
   const seasons = seasonIds.length
-    ? await payload.find({ collection: 'faceit-seasons', where: { id: { in: seasonIds } }, limit: 500, depth: 0, overrideAccess: true })
+    ? await payload.find({ collection: 'faceit-seasons', where: { id: { in: seasonIds } }, pagination: false, depth: 0, overrideAccess: true })
     : { docs: [] as any[] }
   const seasonById = new Map<number, any>(seasons.docs.map((s: any) => [s.id, s]))
   const leagueById = new Map<number, any>(leagues.docs.map((l: any) => [l.id, l]))
 
   const warnings: string[] = []
   const registration = peekLatestSeasonPlan(payload, refresh)
-  const plan = registration.plan
+  if (registration.error) warnings.push(registration.error)
+  const plan = registration.error ? null : registration.plan
   const assignedByTeam = new Map(plan?.assignments.map((a) => [a.teamId, a]) ?? [])
   const unmatchedByTeam = new Map(plan?.unmatched.map((u) => [u.teamId, u]) ?? [])
   const conflictTeams = new Set(plan?.conflicts.map((c) => c.teamId) ?? [])
@@ -118,7 +119,7 @@ export async function POST(request: NextRequest) {
     const body = await request.json().catch(() => ({}))
     const teamId = Number(body?.teamId)
     const action = String(body?.action || '')
-    if (action !== 'assignAllRegistered' && (!Number.isFinite(teamId) || teamId <= 0)) {
+    if (action !== 'assignAllRegistered' && (!Number.isSafeInteger(teamId) || teamId <= 0)) {
       return NextResponse.json({ error: 'teamId is required' }, { status: 400 })
     }
     const payload = await getPayload({ config: configPromise })
@@ -140,9 +141,9 @@ export async function POST(request: NextRequest) {
 
     if (action === 'assignAllRegistered') {
       // Every enabled team FACEIT places in a division it is not on yet, in one go
-      const latest = await getLatestSeasonPlan(payload)
+      const latest = await getLatestSeasonPlan(payload, true)
       if (!latest) return NextResponse.json({ error: 'FACEIT has no published season' }, { status: 502 })
-      const teams = await payload.find({ collection: 'teams', limit: 500, depth: 1, overrideAccess: true })
+      const teams = await payload.find({ collection: 'teams', pagination: false, depth: 1, overrideAccess: true })
       const results: Array<{ teamId: number; teamName: string; ok: boolean; league?: string; error?: string }> = []
       for (const a of latest.plan.assignments) {
         const team = teams.docs.find((t: any) => t.id === a.teamId) as any
@@ -161,7 +162,7 @@ export async function POST(request: NextRequest) {
     }
 
     if (action === 'assignRegistered') {
-      const latest = await getLatestSeasonPlan(payload)
+      const latest = await getLatestSeasonPlan(payload, true)
       if (!latest) return NextResponse.json({ error: 'FACEIT has no published season' }, { status: 502 })
       const result = await assignTeamFromRegistration(payload, latest.plan, teamId)
       invalidateLatestSeasonPlan()

@@ -1360,3 +1360,19 @@
     textarea { flex: 1; }
   }
 }
+
+.workboard-modal {
+  &__plan {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    padding: 1rem 1.5rem 0;
+
+    small { flex: 1 1 12rem; }
+  }
+
+  &__actions, &__header-title { flex-wrap: wrap; }
+  &__attachment-info, &__field { min-width: 0; }
+}
+.workboard__outgoing-info { min-width: 0; overflow-wrap: anywhere; }

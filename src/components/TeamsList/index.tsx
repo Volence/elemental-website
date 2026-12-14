@@ -7,7 +7,8 @@ import { useAccess } from '@/access/useAccess'
 import {
   AdminPage,
   AdminPageHeader,
-  AdminTable,
+  PagedAdminTable,
+  fetchAllDocs,
   Avatar,
   Badge,
   ErrorState,
@@ -16,7 +17,7 @@ import {
   formatNumber,
   formatRelative,
   getPersonLabel,
-  useUrlParamState,
+  useListFilter,
 } from '@/admin-kit'
 import type { AdminTableColumn, SortDirection } from '@/admin-kit'
 import { getTierFromRating } from '@/utilities/tierColors'
@@ -36,31 +37,32 @@ export default function TeamsListView() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
-  const [search, setSearch] = useUrlParamState('q', '')
-  const [region, setRegion] = useUrlParamState('region', 'all')
-  const [status, setStatus] = useUrlParamState('status', 'active')
-  const [mineParam, setMine] = useUrlParamState('mine', '0')
-  const [sortKey, setSortKey] = useUrlParamState('sort', 'name')
-  const [sortDir, setSortDir] = useUrlParamState('dir', 'asc')
+  const [search, setSearch] = useListFilter('q', '')
+  const [region, setRegion] = useListFilter('region', 'all')
+  const [status, setStatus] = useListFilter('status', 'active')
+  const [sortKey, setSortKey] = useListFilter('sort', 'name')
+  const [sortDir, setSortDir] = useListFilter('dir', 'asc')
 
   const canCreate = access?.canManagePeople ?? false
   const assignedIds = useMemo(() => (access ? [...access.teamIds] : []), [access])
-  const mine = mineParam === '1'
+  const scope = canCreate ? '' : assignedIds.join(',')
 
   const load = useCallback(async () => {
     setLoading(true)
     setError(null)
     try {
-      const res = await fetch('/api/teams?limit=300&depth=1&sort=name', { credentials: 'include' })
-      if (!res.ok) throw new Error(`Could not load teams (HTTP ${res.status})`)
-      const data = await res.json()
-      setTeams(data.docs ?? [])
+      if (!canCreate && !scope) {
+        setTeams([])
+        return
+      }
+      const where = scope ? `&where[id][in]=${scope}` : ''
+      setTeams(await fetchAllDocs<TeamRow>(`/api/teams?depth=1&sort=name${where}`))
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load teams')
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [canCreate, scope])
 
   useEffect(() => {
     void load()
@@ -69,11 +71,11 @@ export default function TeamsListView() {
   const visible = useMemo(
     () =>
       sortTeams(
-        filterTeams(teams, { search, region, status, onlyIds: mine ? assignedIds : null }),
+        filterTeams(teams, { search, region, status, onlyIds: null }),
         sortKey as TeamSortKey,
         sortDir as SortDirection,
       ),
-    [teams, search, region, status, mine, assignedIds, sortKey, sortDir],
+    [teams, search, region, status, sortKey, sortDir],
   )
 
   const onSort = (key: string, direction: SortDirection) => {
@@ -185,21 +187,17 @@ export default function TeamsListView() {
             <option key={r} value={r}>{r}</option>
           ))}
         </select>
-        {assignedIds.length > 0 && (
-          <label className="ps-check-label pug-list__check">
-            <input type="checkbox" checked={mine} onChange={(e) => setMine(e.target.checked ? '1' : '0')} />
-            Only my teams ({assignedIds.length})
-          </label>
-        )}
+
       </div>
 
       {error ? (
         <ErrorState message={error} onRetry={() => void load()} />
       ) : (
-        <AdminTable
+        <PagedAdminTable
           aria-label="Teams"
           columns={columns}
-          rows={visible.slice(0, PAGE_SIZE)}
+          rows={visible}
+          pageSize={PAGE_SIZE}
           rowKey={(t) => t.id}
           loading={loading}
           sort={{ key: sortKey, direction: sortDir as SortDirection }}
@@ -207,7 +205,6 @@ export default function TeamsListView() {
           rowHref={(t) => `/admin/edit-team?id=${t.id}`}
           emptyTitle={teams.length === 0 ? 'No teams yet' : 'No teams match these filters'}
           emptyHint={teams.length === 0 && canCreate ? 'Create the first team to start building rosters.' : undefined}
-          footer={visible.length > PAGE_SIZE ? `Showing the first ${PAGE_SIZE} of ${visible.length}. Narrow the filters to see the rest.` : undefined}
         />
       )}
     </AdminPage>

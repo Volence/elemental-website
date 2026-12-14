@@ -51,13 +51,14 @@ export async function POST(req: NextRequest) {
     }
 
     // Fetch the category
-    const category = await guild.channels.fetch(categoryId)
+    const [allChannels] = await Promise.all([guild.channels.fetch(), guild.roles.fetch()])
+    const category = allChannels.get(categoryId)
     if (!category || category.type !== ChannelType.GuildCategory) {
       return NextResponse.json({ error: 'Category not found' }, { status: 404 })
     }
 
     // Get all channels in this category
-    const channels = guild.channels.cache
+    const channels = allChannels
       .filter(ch => ch && ch.parentId === categoryId)
       .sort((a, b) => ((a as any)?.position || 0) - ((b as any)?.position || 0))
 

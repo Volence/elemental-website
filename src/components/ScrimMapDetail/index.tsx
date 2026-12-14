@@ -1,6 +1,8 @@
 'use client'
 
-import React, { useState, useEffect, lazy, Suspense } from 'react'
+import Link from 'next/link'
+import { useStats } from '@/components/ScrimShared/useStats'
+import React, { useState, lazy, Suspense } from 'react'
 import { AdminTabs } from '@/admin-kit'
 import { Loader2, AlertCircle, ArrowLeft, Pencil, X, Info, ChevronDown, Trophy, Ruler, Flame, Heart, Music, Clock } from 'lucide-react'
 import KillfeedTab from './KillfeedTab'
@@ -127,41 +129,51 @@ const TABS: { id: TabId; label: string }[] = [
 ]
 
 export default function ScrimMapDetailView() {
-  const [data, setData] = useState<MapStats | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const [mapId] = useUrlParamState('mapId', '')
+  return <MapView key={mapId} mapId={mapId} />
+}
+
+function MapView({ mapId }: { mapId: string }) {
+  const { data, loading, error, retry } = useStats<MapStats>(
+    mapId ? `/api/scrim-stats?mapId=${encodeURIComponent(mapId)}` : null,
+  )
   const [selectedPlayer, setSelectedPlayer] = useState<string | null>(null)
   // Sub-tab lives in the URL so Back works and tabs are linkable
   const [tabParam] = useUrlParamState('tab', 'overview')
   const activeTab = (TABS.some((t) => t.id === tabParam) ? tabParam : 'overview') as TabId
-  const [mapId, setMapId] = useState<string>('')
   const [editingScore, setEditingScore] = useState(false)
   const [scoreInput1, setScoreInput1] = useState('')
   const [scoreInput2, setScoreInput2] = useState('')
   const [scoreSaving, setScoreSaving] = useState(false)
 
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search)
-    const id = params.get('mapId')
-    if (!id) {
-      setError('No mapId provided')
-      setLoading(false)
+  const [scoreError, setScoreError] = useState<string | null>(null)
+  async function saveScore(clear = false) {
+    if (!clear && ![scoreInput1, scoreInput2].every(value => /^\d+$/.test(value) && Number.isSafeInteger(Number(value)))) {
+      setScoreError('Enter a whole number for both teams.')
       return
     }
-    setMapId(id)
-
-    fetch(`/api/scrim-stats?mapId=${id}`)
-      .then((r) => r.json())
-      .then((d) => {
-        if (d.error) {
-          setError(d.error)
-        } else {
-          setData(d)
-        }
+    setScoreError(null)
+    setScoreSaving(true)
+    try {
+      const score = clear ? null : `${Number(scoreInput1)} - ${Number(scoreInput2)}`
+      const res = await fetch('/api/scrim-score-override', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mapDataId: Number(mapId), score }),
       })
-      .catch(() => setError('Failed to fetch stats'))
-      .finally(() => setLoading(false))
-  }, [])
+      const result = await res.json().catch(() => null)
+      if (!res.ok || !result?.success) {
+        setScoreError(result?.error || 'Could not save score. Please try again.')
+        return
+      }
+      setEditingScore(false)
+      retry()
+    } catch {
+      setScoreError('Could not confirm the score change. Please try again.')
+    } finally {
+      setScoreSaving(false)
+    }
+  }
 
   if (loading) {
     return (
@@ -179,10 +191,11 @@ export default function ScrimMapDetailView() {
       <>
       <ScrimAnalyticsTabs activeTab="scrims" />
       <div className="scrim-players__error">
-        <p><AlertCircle size={16} style={{ verticalAlign: 'middle', marginRight: '6px' }} />{error || 'Unknown error'}</p>
-        <a href="/admin/scrims" className="scrim-detail__back-link">
+        <p><AlertCircle size={16} style={{ verticalAlign: 'middle', marginRight: '6px' }} />{error || 'Select a map to view stats.'}</p>
+        {mapId && <button className="kit-btn" onClick={retry}>Retry</button>}
+        <Link href="/admin/scrims" className="scrim-detail__back-link">
           <ArrowLeft size={12} /> Back to scrims
-        </a>
+        </Link>
       </div>
       </>
     )
@@ -212,6 +225,7 @@ export default function ScrimMapDetailView() {
 
   // Parse score for win/loss coloring
   const [s1, s2] = data.summary.score.split(' - ').map(Number)
+  const hasScore = Number.isFinite(s1) && Number.isFinite(s2)
   const team1Won = s1 > s2
   const team2Won = s2 > s1
 
@@ -233,9 +247,9 @@ export default function ScrimMapDetailView() {
           { label: 'Scrims', href: '/admin/scrims' },
           { label: data.mapName },
         ]} />
-        <a href="/admin/scrims" className="scrim-detail__back-link">
+        <Link href="/admin/scrims" className="scrim-detail__back-link">
           <ArrowLeft size={12} /> Back to Scrims
-        </a>
+        </Link>
         <div style={{ display: 'flex', alignItems: 'baseline', gap: '16px', marginTop: '12px' }}>
           <h1 className="scrim-detail__player-name">
             {data.mapName}
@@ -303,7 +317,7 @@ export default function ScrimMapDetailView() {
       {/* Tab: Overview (existing content) */}
       {activeTab === 'overview' && <>
       {/* Summary Cards */}
-      <div className="scrim-detail__stat-grid" style={{ gridTemplateColumns: data.summary.distance ? 'repeat(5, 1fr)' : 'repeat(4, 1fr)' }}>
+      <div className="scrim-detail__stat-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))' }}>
         <SummaryCard label="Total Match Time" value={toTimestamp(data.summary.matchTime)} sub={`${(data.summary.matchTime / 60).toFixed(1)} minutes`} icon={<Clock size={16} />} />
 
         {/* Score card with inline editing */}
@@ -312,9 +326,9 @@ export default function ScrimMapDetailView() {
           {data.summary.canEditScore && !editingScore && (
             <button
               onClick={() => {
-                const [s1, s2] = data.summary.score.split(' - ').map(Number)
-                setScoreInput1(String(s1 ?? 0))
-                setScoreInput2(String(s2 ?? 0))
+                setScoreError(null)
+                setScoreInput1(hasScore ? String(s1) : '')
+                setScoreInput2(hasScore ? String(s2) : '')
                 setEditingScore(true)
               }}
               title="Edit score"
@@ -334,6 +348,8 @@ export default function ScrimMapDetailView() {
                 <input
                   type="number"
                   min="0"
+                  aria-label={`${data.teams.team1} score`}
+                  disabled={scoreSaving}
                   value={scoreInput1}
                   onChange={e => setScoreInput1(e.target.value)}
                   style={{
@@ -347,6 +363,8 @@ export default function ScrimMapDetailView() {
                 <input
                   type="number"
                   min="0"
+                  aria-label={`${data.teams.team2} score`}
+                  disabled={scoreSaving}
                   value={scoreInput2}
                   onChange={e => setScoreInput2(e.target.value)}
                   style={{
@@ -357,25 +375,11 @@ export default function ScrimMapDetailView() {
                   }}
                 />
               </div>
-              <div style={{ display: 'flex', gap: '6px' }}>
+              {scoreError && <div role="alert" style={{ color: RED }}>{scoreError}</div>}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
                 <button
                   disabled={scoreSaving}
-                  onClick={async () => {
-                    setScoreSaving(true)
-                    try {
-                      const score = `${parseInt(scoreInput1) || 0} - ${parseInt(scoreInput2) || 0}`
-                      await fetch('/api/scrim-score-override', {
-                        method: 'PATCH',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ mapDataId: parseInt(mapId), score }),
-                      })
-                      // Refresh data
-                      const r = await fetch(`/api/scrim-stats?mapId=${mapId}`)
-                      const d = await r.json()
-                      if (!d.error) setData(d)
-                      setEditingScore(false)
-                    } finally { setScoreSaving(false) }
-                  }}
+                  onClick={() => saveScore()}
                   style={{
                     padding: '4px 12px', borderRadius: '6px', border: 'none',
                     background: CYAN, color: '#000', fontSize: '12px', fontWeight: 700,
@@ -385,6 +389,7 @@ export default function ScrimMapDetailView() {
                   {scoreSaving ? 'Saving…' : 'Save'}
                 </button>
                 <button
+                  disabled={scoreSaving}
                   onClick={() => setEditingScore(false)}
                   style={{
                     padding: '4px 12px', borderRadius: '6px',
@@ -397,20 +402,7 @@ export default function ScrimMapDetailView() {
                 {data.summary.scoreOverride && (
                   <button
                     disabled={scoreSaving}
-                    onClick={async () => {
-                      setScoreSaving(true)
-                      try {
-                        await fetch('/api/scrim-score-override', {
-                          method: 'PATCH',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ mapDataId: parseInt(mapId), score: null }),
-                        })
-                        const r = await fetch(`/api/scrim-stats?mapId=${mapId}`)
-                        const d = await r.json()
-                        if (!d.error) setData(d)
-                        setEditingScore(false)
-                      } finally { setScoreSaving(false) }
-                    }}
+                    onClick={() => saveScore(true)}
                     style={{
                       padding: '4px 12px', borderRadius: '6px',
                       border: `1px solid ${RED}33`, background: 'transparent',
@@ -427,7 +419,7 @@ export default function ScrimMapDetailView() {
             <>
               <div className="scrim-detail__summary-value" style={{ color: CYAN, textShadow: `0 0 16px ${CYAN}44` }}>{data.summary.score}</div>
               <div className="scrim-detail__summary-sub">
-                {team1Won ? `Winner: ${data.teams.team1}` : team2Won ? `Winner: ${data.teams.team2}` : 'Draw'}
+                {!hasScore ? 'Score unavailable' : team1Won ? `Winner: ${data.teams.team1}` : team2Won ? `Winner: ${data.teams.team2}` : 'Draw'}
                 {data.summary.scoreOverride && (
                   <span style={{ marginLeft: '8px', fontSize: '12px', color: AMBER, fontWeight: 600 }}>✓ manual</span>
                 )}
@@ -448,14 +440,14 @@ export default function ScrimMapDetailView() {
         <SummaryCard
           label="Hero Damage Dealt"
           value={`${formatNumber(data.summary.team1Damage)} - ${formatNumber(data.summary.team2Damage)}`}
-          sub={`${data.summary.team1Damage > data.summary.team2Damage ? data.teams.team1 : data.teams.team2} dealt more hero damage this map.`}
+          sub={data.summary.team1Damage === data.summary.team2Damage ? 'Equal hero damage' : `${data.summary.team1Damage > data.summary.team2Damage ? data.teams.team1 : data.teams.team2} dealt more hero damage this map.`}
           accentColor={RED}
           icon={<Flame size={16} />}
         />
         <SummaryCard
           label="Team Healing Dealt"
           value={`${formatNumber(data.summary.team1Healing)} - ${formatNumber(data.summary.team2Healing)}`}
-          sub={`${data.summary.team1Healing > data.summary.team2Healing ? data.teams.team1 : data.teams.team2} healed more this map.`}
+          sub={data.summary.team1Healing === data.summary.team2Healing ? 'Equal healing' : `${data.summary.team1Healing > data.summary.team2Healing ? data.teams.team1 : data.teams.team2} healed more this map.`}
           accentColor={GREEN}
           icon={<Heart size={16} />}
         />
@@ -465,7 +457,7 @@ export default function ScrimMapDetailView() {
       <PlayerStatsTable teams={data.teams} players={data.players} team1Won={team1Won} team2Won={team2Won} readOnly={false} selectedPlayer={selectedPlayer} />
 
       {/* Fight Analysis */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '12px', marginBottom: '28px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 245px), 1fr))', gap: '12px', marginBottom: '28px' }}>
         <div className="scrim-detail__summary-card" style={{ borderTop: `2px solid ${CYAN}` }}>
           <div className="scrim-detail__label">Total Fights</div>
           <div style={{ ...VALUE_STYLE, fontSize: '32px', color: CYAN, textShadow: `0 0 20px ${CYAN}44` }}>{data.analysis.totalFights}</div>

@@ -443,13 +443,16 @@ After every scrim:
 
 ## 17. Bot Commands Reference
 
-These are all the Discord bot commands available:
+Use the primary server for `/pug` and `/calendar`. The match commands use a game day starting at 08:00 UTC.
 
 ### Scheduling Commands
+
+Run these inside your team’s availability thread. If Discord reports multiple teams, check the availability thread ID under each team's Discord settings. Each team needs its own thread.
+
 | Command | Description |
 |---------|-------------|
 | `/schedulepoll` | Posts a link to the availability form for your team (use in Availability thread) |
-| `/availability` | Get a direct link to fill in your availability |
+| `/availability` | Check the open week and fill in your availability |
 
 ### Team Commands
 | Command | Description |
@@ -464,23 +467,23 @@ These are all the Discord bot commands available:
 |---------|-------------|
 | `/calendar` | View upcoming competitive events (FACEIT, OWCS, Community, etc.) |
 | `/matches` | View today's scheduled matches across all teams |
-| `/daily-results` | Sync FaceIt scores and format today's match results |
+| `/daily-results` | Refresh regional FACEIT results. Check saved scores before posting if the refresh is incomplete. |
 | `/matches-post` | Format today's matches for social media (copy-paste ready) |
-| `/casting-sheet` | Get casting prep sheet for today's match |
+| `/casting-sheet` | Show selected broadcasts with coverage, or specify a team for a direct lookup |
 
 ### Utility Commands
 | Command | Description |
 |---------|-------------|
-| `/tka` | Keep a forum thread active (auto-unarchive) |
+| `/tka` | Use `action:status` to check keep-alive. Changes require thread ownership, Manage Threads, staff with people management rights, or access to the team linked to that thread. |
 
 ### PUG Commands
 | Command | Description |
 |---------|-------------|
 | `/pug queue` | Queue for an open-tier PUG lobby |
-| `/pug leave` | Leave your current PUG lobby |
+| `/pug leave` | Leave your current PUG lobby. Confirming during a draft cancels it for everyone and incurs a temporary queue ban. |
 | `/pug status` | Show your current PUG queue or match status |
 | `/pug leaderboard` | Show the PUG leaderboard (top 10) |
-| `/pug report` | Report your match result (captains only) |
+| `/pug report` | Report a result as captain, including when automatic detection fails |
 
 ---
 

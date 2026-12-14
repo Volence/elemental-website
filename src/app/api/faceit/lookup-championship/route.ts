@@ -1,3 +1,4 @@
+import { fetchSeasonTree } from '@/utilities/faceitApi'
 import { NextRequest, NextResponse } from 'next/server'
 import { authenticateRequest, requireAdmin } from '@/utilities/apiAuth'
 
@@ -26,82 +27,32 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    // The seasons/tree API returns the full league hierarchy including championship_id on each conference
-    const response = await fetch(
-      `https://www.faceit.com/api/team-leagues/v2/seasons/tree?entityType=season&entityId=${seasonId}`,
-      { next: { revalidate: 0 }, signal: AbortSignal.timeout(15_000) },
-    )
-
-    if (!response.ok) {
-      console.error(`[Championship Lookup] FACEIT API returned ${response.status} for season ${seasonId}`)
-      return NextResponse.json(
-        { error: `FACEIT API returned ${response.status}` },
-        { status: 502 }
-      )
-    }
-
-    const data = await response.json()
-    const payload = data?.payload
-
-    if (!payload?.regions) {
-      return NextResponse.json(
-        { error: 'Unexpected API response structure', championshipId: null },
-        { status: 404 }
-      )
-    }
-
-    // Walk the tree: regions → divisions → stages → conferences
-    // Find the matching conference (by stageId + conferenceId) to extract championship_id
+    const payload = await fetchSeasonTree(seasonId)
+    const choices = []
     for (const region of payload.regions) {
       for (const division of region.divisions || []) {
         for (const stage of division.stages || []) {
-          // If stageId is provided, only look in the matching stage
           if (stageId && stage.id !== stageId) continue
-
           for (const conference of stage.conferences || []) {
-            // If conferenceId is provided, match it; otherwise take the first conference
             if (conferenceId && conference.id !== conferenceId) continue
-
-            if (conference.championship_id) {
-              return NextResponse.json({
-                championshipId: conference.championship_id,
-                conferenceName: conference.name,
-                stageName: stage.name,
-                divisionName: division.name,
-                regionName: region.name,
-              })
-            }
-          }
-
-          // If we matched the stage but no conference had a championship_id
-          if (stageId && stage.id === stageId) {
-            // Try the first conference as fallback
-            const firstConference = stage.conferences?.[0]
-            if (firstConference?.championship_id) {
-              return NextResponse.json({
-                championshipId: firstConference.championship_id,
-                conferenceName: firstConference.name,
-                stageName: stage.name,
-                divisionName: division.name,
-                regionName: region.name,
-              })
-            }
+            if (conference.championship_id) choices.push({
+              championshipId: conference.championship_id, conferenceName: conference.name,
+              stageId: stage.id, stageName: stage.name, divisionName: division.name, regionName: region.name,
+            })
           }
         }
       }
     }
-
-    // Championship ID not found
-    return NextResponse.json(
-      { error: 'Championship ID not found in season tree. Try checking the Network tab in DevTools for API calls containing "championship" in the response.', championshipId: null },
-      { status: 404 }
-    )
-
+    if (choices.length === 1) return NextResponse.json(choices[0])
+    const error = choices.length
+      ? 'Multiple championships match. Open the correct stage and conference on FACEIT and paste that standings link.'
+      : 'No matching championship found. Check the season, stage and conference in the standings link.'
+    return NextResponse.json({ error, championshipId: null }, { status: choices.length ? 409 : 404 })
   } catch (error: any) {
     console.error('[Championship Lookup] Error:', error.message)
     return NextResponse.json(
       { error: 'Failed to lookup championship ID' },
-      { status: 500 }
+      { status: 502 }
     )
   }
 }

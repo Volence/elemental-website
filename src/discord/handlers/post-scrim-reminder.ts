@@ -1,5 +1,3 @@
-'use server'
-
 import { ensureDiscordClient } from '../bot'
 import { getPayload } from 'payload'
 import config from '@payload-config'
@@ -181,7 +179,9 @@ function createBlockEmbed(
 export async function postScrimReminder(
   pollId: number,
   dayDate: string,
-  blockTime?: string
+  blockTime?: string,
+  expectedLastUpdated?: string | null,
+  blockId?: string,
 ): Promise<{ success: boolean; error?: string }> {
   try {
     const client = await ensureDiscordClient()
@@ -205,6 +205,9 @@ export async function postScrimReminder(
 
     const pollName = poll.pollName as string
     const schedule = poll.schedule as ScheduleData | null
+    if (expectedLastUpdated !== undefined && (schedule?.lastUpdated ?? null) !== expectedLastUpdated) {
+      return { success: false, error: 'The saved lineup changed. Reload and review it before sending to Discord.' }
+    }
     const votes = poll.votes as VoteData[] | null
     const team = poll.team as { discordThreads?: { scheduleThreadId?: string } } | null
 
@@ -226,10 +229,11 @@ export async function postScrimReminder(
     let block: TimeBlock | undefined
     
     if (day.blocks && day.blocks.length > 0) {
-      // New format: find block by time, or use first block
-      block = blockTime 
-        ? day.blocks.find(b => b.time === blockTime) 
-        : day.blocks[0]
+      // Labels are editable and can repeat. Legacy callers may only know
+      // the time, in which case it must identify a single block.
+      const matches = day.blocks.filter(b => blockId ? b.id === blockId : blockTime === undefined || b.time === blockTime)
+      if (matches.length > 1) return { success: false, error: 'Choose a specific time block before sending.' }
+      block = matches[0]
     } else if (day.slots && day.scrim) {
       // Legacy format: create a virtual block from legacy data
       block = {

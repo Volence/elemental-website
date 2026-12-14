@@ -1,5 +1,10 @@
 'use client'
 
+import { formatScrimDate, scrimDate } from '@/components/ScrimShared/date'
+
+import Link from 'next/link'
+import { useSearchParams } from 'next/navigation'
+import { useStats } from '@/components/ScrimShared/useStats'
 import React, { useEffect, useState, useMemo } from 'react'
 import { Loader2, AlertCircle, ArrowLeft, Trophy, Crown, TrendingUp, Swords, Crosshair, ChevronUp, ChevronDown } from 'lucide-react'
 import ScrimAnalyticsTabs from '@/components/ScrimAnalyticsTabs'
@@ -34,6 +39,7 @@ type TopPlayer = {
   elimsPer10: number
   deathsPer10: number
   damagePer10: number
+  healingUnavailable: boolean
   healingPer10: number
   fbPer10: number
 }
@@ -68,6 +74,7 @@ type FBMethod = { method: string; count: number }
 type HeroDetail = {
   hero: { name: string; portrait: string | null; role: string; mapsPlayed: number; totalTime: number }
   career: {
+    partialHealing: boolean
     eliminations: number; deaths: number; damage: number; healing: number; finalBlows: number
     elimsPer10: number; deathsPer10: number; damagePer10: number; healingPer10: number; fbPer10: number
     shotsFired: number; shotsHit: number; crits: number; weaponAccuracy: number; critAccuracy: number
@@ -113,22 +120,21 @@ function formatTime(seconds: number): string {
   if (m > 0) return `${m}m ${s.toString().padStart(2, '0')}s`
   return `${s}s`
 }
-function formatDate(iso: string): string {
-  return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
-}
 
 // ── Main Component ──
 
 export default function ScrimHeroDetailView() {
-  const [heroList, setHeroList] = useState<HeroListEntry[] | null>(null)
-  const [heroDetail, setHeroDetail] = useState<HeroDetail | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [selectedHero, setSelectedHero] = useState<string | null>(null)
+  const params = useSearchParams()
+  const selectedHero = params.get('hero')
+  const teamFilter = params.get('team') || 'all'
+  const rangeFilter = params.get('range') || 'all'
+  const query = new URLSearchParams({ team: teamFilter, range: rangeFilter })
+  if (selectedHero) query.set('hero', selectedHero)
+  type Stats = (HeroDetail | { heroes: HeroListEntry[] }) & { teams: TeamInfo[] }
+  const { loading, error, data, retry } = useStats<Stats>(`/api/scrim-hero-stats?${query}`)
+  const heroList = data && 'heroes' in data ? data.heroes : null
+  const heroDetail = data && 'hero' in data ? data : null
   const [roleFilter, setRoleFilter] = useState<string>('all')
-  const [teamFilter, setTeamFilter] = useState<string>('all')
-  const [rangeFilter, setRangeFilter] = useState<string>('all')
-  const [teams, setTeams] = useState<TeamInfo[]>([])
   const [teamSearch, setTeamSearch] = useState<string>('')
   const [teamDropdownOpen, setTeamDropdownOpen] = useState(false)
   const [sortKey, setSortKey] = useState<string>('mapsPlayed')
@@ -137,6 +143,7 @@ export default function ScrimHeroDetailView() {
 
   // Categorized and filtered team list
   const filteredTeams = useMemo(() => {
+    const teams = [...new Map(data?.teams.map(team => [team.displayName, team])).values()]
     const ourTeams = teams.filter(t => t.isOurTeam)
     const enemyTeams = teams.filter(t => !t.isOurTeam)
     const q = teamSearch.toLowerCase()
@@ -144,32 +151,7 @@ export default function ScrimHeroDetailView() {
       ourTeams: q ? ourTeams.filter(t => t.displayName.toLowerCase().includes(q)) : ourTeams,
       enemyTeams: q ? enemyTeams.filter(t => t.displayName.toLowerCase().includes(q)) : enemyTeams,
     }
-  }, [teams, teamSearch])
-
-  useEffect(() => {
-    // Sync view from the URL on mount AND on Back/Forward - pushState without
-    // a popstate listener previously left Back changing the URL but not the view.
-    const syncFromUrl = () => {
-      const params = new URLSearchParams(window.location.search)
-      const hero = params.get('hero')
-      const team = params.get('team') ?? 'all'
-      const range = params.get('range') ?? 'all'
-      setTeamFilter(team)
-      setRangeFilter(range)
-      if (hero) {
-        setSelectedHero(hero)
-        loadHeroDetail(hero, team, range)
-      } else {
-        setSelectedHero(null)
-        setHeroDetail(null)
-        loadHeroList(team, range)
-      }
-    }
-    syncFromUrl()
-    window.addEventListener('popstate', syncFromUrl)
-    return () => window.removeEventListener('popstate', syncFromUrl)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [data, teamSearch])
 
   // Close dropdown when clicking outside
   useEffect(() => {
@@ -183,103 +165,30 @@ export default function ScrimHeroDetailView() {
     return () => document.removeEventListener('mousedown', handler)
   }, [])
 
-  function buildParams(overrides?: { team?: string; range?: string }) {
-    const t = overrides?.team ?? teamFilter
-    const r = overrides?.range ?? rangeFilter
-    const params = new URLSearchParams()
-    if (t !== 'all') params.set('team', t)
-    if (r !== 'all') params.set('range', r)
-    return params.toString() ? `?${params.toString()}` : ''
-  }
-
-  async function loadHeroList(team?: string, range?: string) {
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await fetch(`/api/scrim-hero-stats${buildParams({ team, range })}`)
-      if (!res.ok) throw new Error('Failed to load hero list')
-      const data = await res.json()
-      setHeroList(data.heroes)
-      if (data.teams) setTeams(data.teams)
-    } catch (err) {
-      setError((err as Error).message)
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  async function loadHeroDetail(hero: string, team?: string, range?: string) {
-    setLoading(true)
-    setError(null)
-    try {
-      const params = buildParams({ team, range })
-      const heroParam = `hero=${encodeURIComponent(hero)}`
-      const url = `/api/scrim-hero-stats?${heroParam}${params ? '&' + params.slice(1) : ''}`
-      const res = await fetch(url)
-      if (!res.ok) throw new Error('Failed to load hero detail')
-      const data = await res.json()
-      setHeroDetail(data)
-    } catch (err) {
-      setError((err as Error).message)
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  function heroPageUrl(hero: string | null) {
+  function heroPageUrl(hero: string | null, team = teamFilter, range = rangeFilter) {
     const params = new URLSearchParams()
     if (hero) params.set('hero', hero)
-    if (teamFilter !== 'all') params.set('team', teamFilter)
-    if (rangeFilter !== 'all') params.set('range', rangeFilter)
-    const qs = params.toString()
-    return `/admin/scrim-heroes${qs ? `?${qs}` : ''}`
+    if (team !== 'all') params.set('team', team)
+    if (range !== 'all') params.set('range', range)
+    return params.size ? `/admin/scrim-heroes?${params}` : '/admin/scrim-heroes'
   }
 
   function navigateToHero(hero: string) {
-    window.history.pushState({}, '', heroPageUrl(hero))
-    setSelectedHero(hero)
-    loadHeroDetail(hero)
+    window.history.pushState(null, '', heroPageUrl(hero))
   }
 
   function navigateBack() {
-    window.history.pushState({}, '', heroPageUrl(null))
-    setSelectedHero(null)
-    setHeroDetail(null)
-    loadHeroList()
-  }
-
-  // Keep filters in the URL (replace, not push) so reload/share preserves them
-  function syncFilterUrl(overrides: { team?: string; range?: string }) {
-    const params = new URLSearchParams()
-    if (selectedHero) params.set('hero', selectedHero)
-    const t = overrides.team ?? teamFilter
-    const r = overrides.range ?? rangeFilter
-    if (t !== 'all') params.set('team', t)
-    if (r !== 'all') params.set('range', r)
-    const qs = params.toString()
-    window.history.replaceState({}, '', `/admin/scrim-heroes${qs ? `?${qs}` : ''}`)
+    window.history.pushState(null, '', heroPageUrl(null))
   }
 
   function selectTeam(displayName: string) {
-    setTeamFilter(displayName)
     setTeamDropdownOpen(false)
     setTeamSearch('')
-    syncFilterUrl({ team: displayName })
-    if (selectedHero) {
-      loadHeroDetail(selectedHero, displayName)
-    } else {
-      loadHeroList(displayName)
-    }
+    window.history.replaceState(null, '', heroPageUrl(selectedHero, displayName))
   }
 
   function selectRange(range: string) {
-    setRangeFilter(range)
-    syncFilterUrl({ range })
-    if (selectedHero) {
-      loadHeroDetail(selectedHero, undefined, range)
-    } else {
-      loadHeroList(undefined, range)
-    }
+    window.history.replaceState(null, '', heroPageUrl(selectedHero, teamFilter, range))
   }
 
   // ── Team Selector Dropdown ──
@@ -316,6 +225,7 @@ export default function ScrimHeroDetailView() {
             <div style={{ padding: '8px 10px', borderBottom: `1px solid ${BORDER}` }}>
               <input
                 type="text"
+                aria-label="Search teams"
                 placeholder="Search teams..."
                 value={teamSearch}
                 onChange={e => setTeamSearch(e.target.value)}
@@ -453,7 +363,10 @@ export default function ScrimHeroDetailView() {
       <>
       <ScrimAnalyticsTabs activeTab="heroes" />
       <div className="scrim-players__error">
-        <p><AlertCircle size={16} style={{ verticalAlign: 'middle', marginRight: '6px' }} />{error}</p>
+        <p role="alert"><AlertCircle size={16} style={{ verticalAlign: 'middle', marginRight: '6px' }} />{error}</p>
+        <button className="kit-btn" onClick={retry}>Retry</button>
+        {selectedHero && <button className="kit-btn" onClick={navigateBack}>All heroes</button>}
+        <Link className="kit-btn" href="/admin/scrim-heroes">Reset filters</Link>
       </div>
       </>
     )
@@ -494,14 +407,16 @@ export default function ScrimHeroDetailView() {
 
     const SortHeader = ({ label, field }: { label: string; field: string }) => (
       <th
-        onClick={() => handleSort(field)}
+        aria-sort={sortKey === field ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined}
         style={{
           padding: '10px 12px', textAlign: 'right', fontWeight: 500, color: sortKey === field ? CYAN : TEXT_SECONDARY,
           fontSize: '12px', textTransform: 'uppercase', letterSpacing: '0.5px', cursor: 'pointer',
           userSelect: 'none', whiteSpace: 'nowrap',
         }}
       >
-        {label} {sortKey === field ? (sortDir === 'desc' ? <ChevronDown size={10} style={{ display: 'inline', verticalAlign: 'middle' }} /> : <ChevronUp size={10} style={{ display: 'inline', verticalAlign: 'middle' }} />) : ''}
+        <button type="button" className="scrim-table-sort" onClick={() => handleSort(field)}>
+          {label} {sortKey === field ? (sortDir === 'desc' ? <ChevronDown size={10} style={{ display: 'inline', verticalAlign: 'middle' }} /> : <ChevronUp size={10} style={{ display: 'inline', verticalAlign: 'middle' }} />) : ''}
+        </button>
       </th>
     )
 
@@ -558,7 +473,7 @@ export default function ScrimHeroDetailView() {
 
         {/* Hero Table */}
         <div className="scrim-detail__map-table-card">
-          <div className="scrim-detail__map-table-scroll">
+          <div className="scrim-detail__map-table-scroll" tabIndex={0} role="region" aria-label="Hero statistics">
             <table className="scrim-detail__map-table">
               <thead>
                 <tr>
@@ -582,7 +497,7 @@ export default function ScrimHeroDetailView() {
                   >
                     <td className="scrim-detail__map-td" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                       {h.portrait && <img loading="lazy" decoding="async" src={h.portrait} alt={h.hero} style={{ width: 28, height: 28, borderRadius: '50%', border: `2px solid ${ROLE_COLORS[h.role] ?? CYAN}33` }} />}
-                      <span className="scrim-detail__map-td--map" style={{ padding: 0 }}>{h.hero}</span>
+                      <Link href={heroPageUrl(h.hero)} onClick={e => e.stopPropagation()} className="scrim-detail__map-td--map" style={{ padding: 0 }}>{h.hero}</Link>
                     </td>
                     <td className="scrim-detail__map-td">
                       <span style={{ fontSize: '12px', fontWeight: 600, color: ROLE_COLORS[h.role] ?? TEXT_DIM, padding: '2px 8px', borderRadius: '4px', background: `${ROLE_COLORS[h.role] ?? TEXT_DIM}15` }}>
@@ -666,24 +581,24 @@ export default function ScrimHeroDetailView() {
         </div>
 
         {/* Career Stats Grid */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '12px', marginBottom: '24px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 145px), 1fr))', gap: '12px', marginBottom: '24px' }}>
           {[
             { label: 'Elims /10', value: career.elimsPer10, total: career.eliminations, color: AMBER },
             { label: 'FB /10', value: career.fbPer10, total: career.finalBlows, color: GREEN },
             { label: 'Deaths /10', value: career.deathsPer10, total: career.deaths, color: RED },
             { label: 'Damage /10', value: formatNumber(career.damagePer10), total: career.damage, color: CYAN },
-            { label: 'Healing /10', value: formatNumber(career.healingPer10), total: career.healing, color: PURPLE },
+            { label: 'Healing /10', value: career.partialHealing && !career.healing ? '—' : formatNumber(career.healingPer10), total: career.healing, partial: career.partialHealing, color: PURPLE },
           ].map(s => (
             <div key={s.label} className="scrim-detail__summary-card" style={{ borderTop: `2px solid ${s.color}`, textAlign: 'center' }}>
               <div className="scrim-detail__label">{s.label}</div>
               <div style={{ fontSize: '22px', fontWeight: 800, color: s.color, textShadow: `0 0 16px ${s.color}33` }}>{s.value}</div>
-              <div style={{ fontSize: '12px', color: TEXT_DIM, marginTop: '4px' }}>{formatNumber(s.total)} total</div>
+              <div style={{ fontSize: '12px', color: TEXT_DIM, marginTop: '4px' }}>{s.partial ? `Incomplete logs · ${formatNumber(s.total)} recorded` : `${formatNumber(s.total)} total`}</div>
             </div>
           ))}
         </div>
 
         {/* Precision + Ultimate Economy */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '12px', marginBottom: '24px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 175px), 1fr))', gap: '12px', marginBottom: '24px' }}>
           {[
             {
               label: 'Weapon Accuracy',
@@ -720,13 +635,13 @@ export default function ScrimHeroDetailView() {
 
         {/* Best Game Highlight */}
         {bestGame && (
-          <div className="scrim-detail__card" style={{ marginBottom: '24px', borderLeft: `3px solid ${AMBER}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div className="scrim-detail__card" style={{ marginBottom: '24px', borderLeft: `3px solid ${AMBER}`, display: 'flex', flexWrap: 'wrap', gap: '12px', overflowWrap: 'anywhere', justifyContent: 'space-between', alignItems: 'center' }}>
             <div>
               <div className="scrim-detail__label"><Trophy size={14} className="scrim-detail__inline-icon" /> Best Performance</div>
               <div style={{ fontSize: '14px', color: TEXT_PRIMARY, fontWeight: 600 }}>{bestGame.player} on {bestGame.mapName}</div>
-              <div style={{ fontSize: '12px', color: TEXT_DIM, marginTop: '2px' }}>{bestGame.scrimName} · {formatDate(bestGame.scrimDate)}</div>
+              <div style={{ fontSize: '12px', color: TEXT_DIM, marginTop: '2px' }}>{bestGame.scrimName} · {formatScrimDate(bestGame.scrimDate)}</div>
             </div>
-            <div style={{ display: 'flex', gap: '20px' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px 16px' }}>
               {[
                 { label: 'FB', value: bestGame.finalBlows, color: GREEN },
                 { label: 'Elims', value: bestGame.eliminations, color: AMBER },
@@ -748,7 +663,7 @@ export default function ScrimHeroDetailView() {
             <div className="scrim-detail__map-table-header">
               Top Players on {hero.name}
             </div>
-            <div className="scrim-detail__map-table-scroll">
+            <div className="scrim-detail__map-table-scroll" tabIndex={0} role="region" aria-label="Top players">
               <table className="scrim-detail__map-table">
                 <thead>
                   <tr>
@@ -765,7 +680,8 @@ export default function ScrimHeroDetailView() {
                       onClick={() => window.location.href = `/admin/scrim-player-detail?player=${encodeURIComponent(p.name)}`}
                     >
                       <td className="scrim-detail__map-td" style={{ fontWeight: 600, color: idx === 0 ? AMBER : CYAN }}>
-                        {idx === 0 ? <><Crown size={12} style={{ verticalAlign: 'text-bottom', marginRight: '2px' }} /> </> : ''}{p.name}
+                        {idx === 0 ? <><Crown size={12} style={{ verticalAlign: 'text-bottom', marginRight: '2px' }} /> </> : ''}
+                        <Link href={`/admin/scrim-player-detail?player=${encodeURIComponent(p.name)}`} onClick={e => e.stopPropagation()}>{p.name}</Link>
                       </td>
                       <td className="scrim-detail__map-td scrim-detail__map-td--stat">{p.mapsPlayed}</td>
                       <td className="scrim-detail__map-td scrim-detail__map-td--stat" style={{ color: TEXT_DIM }}>{formatTime(p.totalTime)}</td>
@@ -773,7 +689,7 @@ export default function ScrimHeroDetailView() {
                       <td className="scrim-detail__map-td scrim-detail__map-td--stat">{p.fbPer10}</td>
                       <td className="scrim-detail__map-td scrim-detail__map-td--stat">{p.deathsPer10}</td>
                       <td className="scrim-detail__map-td scrim-detail__map-td--stat">{formatNumber(p.damagePer10)}</td>
-                      <td className="scrim-detail__map-td scrim-detail__map-td--stat">{formatNumber(p.healingPer10)}</td>
+                      <td className="scrim-detail__map-td scrim-detail__map-td--stat">{p.healingUnavailable ? '—' : formatNumber(p.healingPer10)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -785,11 +701,12 @@ export default function ScrimHeroDetailView() {
         {/* Trend Chart */}
         {trendData.length > 1 && (
           <div className="scrim-detail__card" style={{ marginBottom: '24px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
               <div style={{ fontWeight: 700, fontSize: '15px', color: TEXT_PRIMARY }}>
                 <TrendingUp size={14} className="scrim-detail__inline-icon" /> Per-Scrim Trend: {selectedStat.label}
               </div>
               <select
+                aria-label="Trend statistic"
                 value={trendStat}
                 onChange={e => setTrendStat(e.target.value)}
                 style={{
@@ -806,7 +723,7 @@ export default function ScrimHeroDetailView() {
             {/* Inline SVG Bar Chart */}
             {(() => {
               const chartData = trendData.map(t => ({
-                label: new Date(t.scrimDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+                label: scrimDate(t.scrimDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
                 value: (t as Record<string, unknown>)[trendStat] as number ?? 0,
               }))
               const maxVal = Math.max(...chartData.map(d => d.value), 1)
@@ -815,7 +732,7 @@ export default function ScrimHeroDetailView() {
               const chartW = chartData.length * (barW + 8)
 
               return (
-                <div style={{ overflowX: 'auto' }}>
+                <div tabIndex={0} role="region" aria-label="Trend chart" style={{ overflowX: 'auto' }}>
                   <svg width={Math.max(chartW, 200)} height={chartH + 40} viewBox={`0 0 ${Math.max(chartW, 200)} ${chartH + 40}`}>
                     {chartData.map((d, i) => {
                       const barH = maxVal > 0 ? (d.value / maxVal) * chartH : 0
@@ -846,7 +763,7 @@ export default function ScrimHeroDetailView() {
         )}
 
         {/* Hero Matchups + FB Method in 2-col grid */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '16px', marginBottom: '24px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))', gap: '16px', marginBottom: '24px' }}>
           {/* Hero Matchups */}
           {(heroMatchups.killedMost.length > 0 || heroMatchups.diedToMost.length > 0) && (
             <div className="scrim-detail__card">
@@ -901,7 +818,7 @@ export default function ScrimHeroDetailView() {
                 const total = finalBlowsByMethod.reduce((a, m) => a + m.count, 0)
                 return finalBlowsByMethod.map((m, i) => (
                   <div key={m.method} style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '7px' }}>
-                    <span style={{ fontSize: '12px', color: TEXT_PRIMARY, fontWeight: 500, minWidth: '120px' }}>{m.method}</span>
+                    <span style={{ fontSize: '12px', color: TEXT_PRIMARY, fontWeight: 500, width: '40%', overflowWrap: 'anywhere' }}>{m.method}</span>
                     <div style={{ flex: 1, height: '7px', background: BG_INNER, borderRadius: '4px', overflow: 'hidden' }}>
                       <div style={{ height: '100%', width: `${(m.count / maxCount) * 100}%`, borderRadius: '4px', background: `linear-gradient(90deg, ${BAR_COLORS[i % BAR_COLORS.length]}88, ${BAR_COLORS[i % BAR_COLORS.length]}44)` }} />
                     </div>

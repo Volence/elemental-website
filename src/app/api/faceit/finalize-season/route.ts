@@ -24,7 +24,7 @@ export async function POST(request: NextRequest) {
     }
     const filterLower = nameFilter.toLowerCase().trim()
 
-    const allActive = await payload.find({ collection: 'faceit-leagues', where: { isActive: { equals: true } }, limit: 100 })
+    const allActive = await payload.find({ collection: 'faceit-leagues', where: { isActive: { equals: true } }, pagination: false })
     const leagues = allActive.docs.filter((l: any) => l.name.toLowerCase().includes(filterLower))
     if (leagues.length === 0) {
       return NextResponse.json({ error: `No active leagues found matching "${nameFilter}"` }, { status: 404 })
@@ -34,7 +34,7 @@ export async function POST(request: NextRequest) {
     for (const league of leagues as any[]) {
       try {
         const r = await finalizeLeague(payload, league)
-        results.leaguesFinalized++
+        if (!r.errors.length) results.leaguesFinalized++
         results.seasonsArchived += r.seasonsArchived
         results.matchesArchived += r.matchesArchived
         results.errors.push(...r.errors)
@@ -42,7 +42,7 @@ export async function POST(request: NextRequest) {
         results.errors.push(`League ${league.name}: ${err.message}`)
       }
     }
-    return NextResponse.json({ success: true, nameFilter, ...results })
+    return NextResponse.json({ success: !results.errors.length, nameFilter, ...results }, { status: results.errors.length ? 502 : 200 })
   } catch (error: any) {
     console.error('[Finalize Season] Error:', error)
     return NextResponse.json({ error: error.message || 'Unknown error' }, { status: 500 })

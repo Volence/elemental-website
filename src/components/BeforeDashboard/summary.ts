@@ -1,3 +1,4 @@
+import { isDateOnly, localDateKey } from '@/utilities/taskDueDate'
 /**
  * Shared types and pure helpers for the admin dashboard. The API route builds a
  * DashboardSummary in one request; the dashboard renders it. No React or Payload
@@ -144,5 +145,6 @@ export function mergeUpcoming(matches: MatchLite[], events: EventLite[], limit =
 
 export function isOverdue(task: Pick<TaskLite, 'dueDate' | 'status'>, now: number = Date.now()): boolean {
   if (!task.dueDate || task.status === 'complete') return false
-  return new Date(task.dueDate).getTime() < now
+  if (isDateOnly(task.dueDate)) return task.dueDate.slice(0, 10) < localDateKey(new Date(now))
+  return Date.parse(task.dueDate) < now
 }

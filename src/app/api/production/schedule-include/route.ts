@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { authenticateWithAccess } from '@/utilities/apiAuth'
-import { withKeyedLock } from '@/utilities/keyedLock'
+import { authenticateWithAccess, requireDepartment } from '@/utilities/apiAuth'
+import { withProductionSlot, SlotConflict } from '@/utilities/productionSlotWrite'
+import { computeCoverageStatus } from '@/utilities/productionCoverage'
 
 /**
  * Tick or untick one match for the broadcast schedule, from the Schedule Builder.
  *
- * POST { matchId, include: boolean } -> the match at depth 0.
+ * POST { matchId, include: boolean } -> the match with staff names for the preview.
  *
  * The builder used to PATCH the match with the workflow it loaded when the page opened, which
  * put every signup and assignment list back as it was then, and it reported success without
@@ -16,7 +17,9 @@ export async function POST(req: NextRequest) {
   try {
     const auth = await authenticateWithAccess()
     if (!auth.success) return auth.response
-    const { payload, user } = auth.data
+    const { payload, user, access } = auth.data
+    const denied = requireDepartment(access, 'production', 'lead')
+    if (denied) return denied
 
     const body = await req.json().catch(() => ({}))
     const matchId = Number(body?.matchId)
@@ -25,13 +28,16 @@ export async function POST(req: NextRequest) {
     }
     const include: boolean = body.include
 
-    const doc = await withKeyedLock(`match:${matchId}`, async () => {
-      const match = await payload.findByID({ collection: 'matches', id: matchId, depth: 0, overrideAccess: true })
-      const pw = (match as any).productionWorkflow || {}
+    const doc = await withProductionSlot(payload, [matchId], body.slotTime, async (matches, req) => {
+      const match = matches.find(m => m.id === matchId)!
+      const pw = match.productionWorkflow || {}
+      if (include && computeCoverageStatus(pw) === 'none') {
+        throw new SlotConflict('This match no longer has assigned staff. Review Assignment before adding it.')
+      }
       const data: Record<string, unknown> = { productionWorkflow: { ...pw, includeInSchedule: include } }
       // Ticking a tournament slot turns it into a confirmed match.
-      if (include && (match as any).isTournamentSlot) data.isTournamentSlot = false
-      return payload.update({ collection: 'matches', id: matchId, data, user, overrideAccess: false, depth: 0 })
+      if (include && match.isTournamentSlot) data.isTournamentSlot = false
+      return payload.update({ collection: 'matches', id: matchId, data, req, user, overrideAccess: false, depth: 2 })
     })
 
     return NextResponse.json(doc)

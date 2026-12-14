@@ -24,13 +24,13 @@ This is the default tab when you open the page.
 
 The grid shows each day of the week across the top, with your team's time blocks down the side. Click a cell to cycle through statuses:
 
-- **Empty** (no color) - Haven't responded yet
+- **Empty** (no color) - Unavailable for this time once you save
 - **Green checkmark** - Available
 - **Yellow question mark** - Maybe / uncertain
 
-Click a day header to fill the entire column at once. It cycles: all available, all maybe, all clear.
+Use **Fill All** below a day to mark every time available. Tap again for maybe and once more to clear that day.
 
-When you're done, hit **Save**.
+Choose **Save Availability** when you’re done. You can check the Calendar tab and come back to your draft. Save before switching weeks.
 
 ### "Not Available This Week"
 
@@ -42,7 +42,7 @@ Use the notes field to add context - "available but prefer later blocks", "might
 
 ### Switching Weeks
 
-If it's Friday or later, you'll see a week switcher at the top letting you toggle between the current week and next week. Submit availability for both if you can.
+When your team opens next week’s calendar, the page defaults to **Next Week**. Check the dates before voting. Choose **This Week** to update the current week.
 
 ### Viewing Team Availability
 
@@ -50,7 +50,7 @@ Below your voting grid is the **Team Availability Matrix**. This shows everyone'
 
 - Each row is a team member with their role badge
 - Green = available, yellow = maybe, gray strikethrough = absent
-- The bottom row shows availability counts per slot
+- Each time heading counts available and maybe votes together. Absences are excluded.
 - Use the filter buttons at the top to focus on a specific time block
 
 ## Calendar Tab

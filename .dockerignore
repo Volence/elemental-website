@@ -7,10 +7,9 @@ pnpm-debug.log*
 .pnpm-store
 .pnpm-debug.log*
 
-# Lockfiles - exclude ALL lockfiles, let npm create fresh ones during build
+# The image uses package-lock.json and npm ci.
 pnpm-lock.yaml
 yarn.lock
-package-lock.json
 .pnpmfile.cjs
 
 # Build outputs
@@ -19,14 +18,9 @@ out
 dist
 build
 
-# Environment files
-.env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
-.env.test
-.env.production
+# Environment files and local npm configuration
+.env*
+.npmrc
 
 # IDE
 .vscode
@@ -73,3 +67,6 @@ public/media
 tmp
 temp
 *.tmp
+
+# Prisma generates the client for the target platform in the build stage
+generated/prisma

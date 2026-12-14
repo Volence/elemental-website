@@ -137,7 +137,7 @@ const FaceitLeaguesHeader: React.FC = () => {
 
       const data = await response.json()
 
-      if (response.ok && data.success) {
+      if (response.ok && data.summary) {
         setResults(data)
         setProgress('')
       } else {
@@ -307,7 +307,7 @@ const FaceitLeaguesHeader: React.FC = () => {
         <div className={`faceit-leagues-header__results ${results.success ? 'faceit-leagues-header__results--success' : 'faceit-leagues-header__results--error'}`}>
           <div className="faceit-leagues-header__results-header">
             <span>{results.success ? <CheckCircle size={14} /> : <AlertTriangle size={14} />}</span>
-            <span>{results.success ? 'Sync Complete' : 'Sync Failed'}</span>
+            <span>{results.success ? 'Sync Complete' : results.summary?.successful ? 'Partially Synced' : 'Sync Failed'}</span>
           </div>
 
           {results.summary && (
@@ -327,6 +327,10 @@ const FaceitLeaguesHeader: React.FC = () => {
             </div>
           )}
 
+          {results.results?.map((r: { success: boolean, teamId: number, teamName: string, error?: string }) =>
+            !r.success && <div className="faceit-leagues-header__results-error" key={r.teamId}>
+              <strong>{r.teamName}</strong> — {r.error}
+            </div>)}
           {results.error && (
             <div className="faceit-leagues-header__results-error">
               {results.error}

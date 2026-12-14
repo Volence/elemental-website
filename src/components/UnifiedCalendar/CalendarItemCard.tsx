@@ -36,7 +36,7 @@ export function CalendarItemCard({ item, compact = false, onSelect }: CalendarIt
     return ''
   }
 
-  const time = item.date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+  const time = item.dateOnly ? 'Due' : item.date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
 
   return (
     <button

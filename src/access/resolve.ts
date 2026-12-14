@@ -26,6 +26,7 @@ export interface AccessPersonInput {
 
 export interface AccessTeamInput {
   id: number
+  name?: string | null
   region?: string | null
   manager?: Array<{ person?: Rel }> | null
   coaches?: Array<{ person?: Rel }> | null
@@ -38,6 +39,7 @@ export interface ResolvedAccess {
   titles: TitleEntry[]
   departments: Record<DepartmentKey, Level>
   teamIds: Set<number>
+  teamNames?: Record<number, string>
   teamReasons: Record<number, TeamReason[]>
   isAdmin: boolean
   isStaffManager: boolean
@@ -156,6 +158,7 @@ export function resolveAccess(person: AccessPersonInput, teams: AccessTeamInput[
     departments,
     teamIds,
     teamReasons,
+    teamNames: Object.fromEntries(teams.filter((t) => !staff && teamIds.has(t.id) && t.name).map((t) => [t.id, t.name!])),
     isAdmin,
     isStaffManager,
     canManagePeople: staff,
@@ -288,4 +291,8 @@ export function canApplyPersonChange(
  */
 export function hasScrimAccess(a: ResolvedAccess | null | undefined): boolean {
   return !!a && (a.canManagePeople || a.teamIds.size > 0 || a.canUploadExternalScrims)
+}
+
+export function canViewEventList(a: ResolvedAccess): boolean {
+  return a.canManagePeople || a.teamIds.size > 0 || Object.values(a.departments).some((l) => l !== 'none')
 }

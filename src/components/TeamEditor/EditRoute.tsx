@@ -20,7 +20,7 @@ const EditTeamRoute = async ({ initPageResult, params, searchParams }: AdminView
 
   return (
     <DefaultTemplate i18n={initPageResult.req.i18n} locale={initPageResult.locale} params={params} payload={initPageResult.req.payload} permissions={initPageResult.permissions} req={initPageResult.req} searchParams={searchParams} user={user} viewActions={[]} visibleEntities={initPageResult.visibleEntities}>
-      <TeamEditor />
+      <TeamEditor canDelete={Boolean(access?.canManagePeople)} />
     </DefaultTemplate>
   )
 }

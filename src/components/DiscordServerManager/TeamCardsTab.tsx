@@ -46,7 +46,7 @@ export default function TeamCardsTab({ onAlert }: TeamCardsTabProps) {
   const fetchTeams = async () => {
     setLoading(true)
     try {
-      const response = await fetch('/api/teams?limit=100&depth=1&sort=name', {
+      const response = await fetch('/api/teams?limit=100&depth=1&sort=name&where[active][equals]=true', {
         credentials: 'include'
       })
       
@@ -189,8 +189,8 @@ export default function TeamCardsTab({ onAlert }: TeamCardsTabProps) {
         </button>
         
         <div className="action-info">
-          <p><strong>Soft Refresh:</strong> Updates each card in-place. Fast, preserves order.</p>
-          <p><strong>Full Refresh:</strong> Deletes all cards and reposts in sorted order. Use to fix ordering.</p>
+          <p><strong>Soft Refresh:</strong> Repairs card order in place, with staff first, then teams by region, division and SR.</p>
+          <p><strong>Full Refresh:</strong> Deletes and reposts the directory cards.</p>
         </div>
       </div>
 
@@ -295,15 +295,27 @@ export default function TeamCardsTab({ onAlert }: TeamCardsTabProps) {
         <div className="commands-list">
           <div className="command-item">
             <code>/schedulepoll</code>
-            <span>Create a scheduling poll for match times</span>
+            <span>Share the schedule link in a team’s availability thread</span>
           </div>
           <div className="command-item">
-            <code>/team [name]</code>
-            <span>Display team info as an embed</span>
+            <code>/team info</code>
+            <span>Show roles, roster and staff</span>
           </div>
           <div className="command-item">
-            <code>/ping</code>
-            <span>Check if the bot is online</span>
+            <code>/team matches</code>
+            <span>Show upcoming fixtures and lobby links</span>
+          </div>
+          <div className="command-item">
+            <code>/team history</code>
+            <span>Show recent results by season</span>
+          </div>
+          <div className="command-item">
+            <code>/team faceit</code>
+            <span>Check the current season’s standings</span>
+          </div>
+          <div className="command-item">
+            <code>/availability</code>
+            <span>Show the open week, time slots and response count</span>
           </div>
         </div>
       </div>

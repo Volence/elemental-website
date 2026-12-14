@@ -33,6 +33,7 @@ export interface ScheduleAuthState {
   isAuthenticated: boolean
   discordUser?: { id: string; username: string; avatar?: string | null }
   isManager: boolean
+  canReadOpponents?: boolean
   isOnRoster: boolean
   playerId?: string
 }

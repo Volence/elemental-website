@@ -2,11 +2,14 @@
 
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import type { CalendarItem, Department } from './types'
+import { fetchAllDocs } from '@/admin-kit/fetchAll'
+import { addDays, dueDateAsLocalDate, isDateOnly } from '@/utilities/taskDueDate'
 import { taskHref } from './range'
 
 interface UseUnifiedCalendarDataOptions {
   startDate: Date
   endDate: Date
+  readTasks?: boolean
 }
 
 export type CalendarLane = 'tasks' | 'matches' | 'events'
@@ -22,10 +25,9 @@ interface UseUnifiedCalendarDataReturn {
   refetch: () => void
 }
 
-async function readLane(res: Response): Promise<{ docs: any[] } | null> {
-  if (!res.ok) return null
+async function readLane(url: string, init: RequestInit): Promise<{ docs: any[] } | null> {
   try {
-    return (await res.json()) as { docs: any[] }
+    return { docs: await fetchAllDocs(url, { init }) }
   } catch {
     return null
   }
@@ -41,7 +43,7 @@ async function readLane(res: Response): Promise<{ docs: any[] } | null> {
  *   `unavailable` instead of silently rendering as "nothing scheduled".
  * - Social posts are no longer a lane: they are planned as social-media tasks.
  */
-export function useUnifiedCalendarData({ startDate, endDate }: UseUnifiedCalendarDataOptions): UseUnifiedCalendarDataReturn {
+export function useUnifiedCalendarData({ startDate, endDate, readTasks = true }: UseUnifiedCalendarDataOptions): UseUnifiedCalendarDataReturn {
   const [items, setItems] = useState<CalendarItem[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -62,43 +64,41 @@ export function useUnifiedCalendarData({ startDate, endDate }: UseUnifiedCalenda
 
     setLoading(true)
     setError(null)
+    setUnavailable([])
 
     const run = async () => {
       const opts: RequestInit = { credentials: 'include', signal }
-      const [tasksRes, matchesRes, eventsRes] = await Promise.all([
-        fetch(
+      const [tasks, matches, events] = await Promise.all([
+        !readTasks ? { docs: [] } : readLane(
           `/api/tasks?${new URLSearchParams({
-            where: JSON.stringify({
-              dueDate: { greater_than_equal: startISO, less_than: endISO },
-              archived: { not_equals: true },
-            }),
+            'where[dueDate][greater_than_equal]': addDays(new Date(startISO), -1).toISOString(),
+            'where[dueDate][less_than_equal]': addDays(new Date(endISO), 1).toISOString(),
+            'where[archived][not_equals]': 'true',
             sort: 'dueDate',
-            limit: '500',
             depth: '0',
           })}`,
           opts,
         ),
-        fetch(
+        readLane(
           `/api/matches?` +
             `where[date][greater_than_equal]=${encodeURIComponent(startISO)}&` +
-            `where[date][less_than]=${encodeURIComponent(endISO)}&` +
+            `where[date][less_than_equal]=${encodeURIComponent(endISO)}&` +
             `where[status][not_equals]=cancelled&` +
-            `sort=date&limit=500&depth=0`,
+            `sort=date&depth=0`,
           opts,
         ),
-        fetch(
+        readLane(
           `/api/global-calendar-events?` +
-            `where[or][0][and][0][dateStart][less_than]=${encodeURIComponent(endISO)}&` +
+            `where[or][0][and][0][dateStart][less_than_equal]=${encodeURIComponent(endISO)}&` +
             `where[or][0][and][1][dateEnd][greater_than_equal]=${encodeURIComponent(startISO)}&` +
-            `where[or][1][and][0][dateStart][less_than]=${encodeURIComponent(endISO)}&` +
+            `where[or][1][and][0][dateStart][less_than_equal]=${encodeURIComponent(endISO)}&` +
             `where[or][1][and][1][dateStart][greater_than_equal]=${encodeURIComponent(startISO)}&` +
             `where[or][1][and][2][dateEnd][exists]=false&` +
-            `sort=dateStart&limit=500&depth=0`,
+            `sort=dateStart&depth=0`,
           opts,
         ),
       ])
 
-      const [tasks, matches, events] = await Promise.all([readLane(tasksRes), readLane(matchesRes), readLane(eventsRes)])
       if (signal.aborted) return
 
       const missing: CalendarLane[] = []
@@ -106,23 +106,27 @@ export function useUnifiedCalendarData({ startDate, endDate }: UseUnifiedCalenda
       if (!matches) missing.push('matches')
       if (!events) missing.push('events')
       if (missing.length === 3) {
-        throw new Error(`Calendar data could not be loaded (HTTP ${tasksRes.status} / ${matchesRes.status} / ${eventsRes.status})`)
+        throw new Error('Calendar data could not be loaded. Please try again.')
       }
 
       const out: CalendarItem[] = []
 
       for (const task of tasks?.docs ?? []) {
         if (!task.dueDate) continue
+        const dateOnly = isDateOnly(task.dueDate)
+        const date = dateOnly ? dueDateAsLocalDate(task.dueDate) : new Date(task.dueDate)
+        if (!date || date.getTime() < Date.parse(startISO) || date.getTime() > Date.parse(endISO)) continue
         out.push({
           id: String(task.id),
           type: 'task',
           title: task.title || 'Untitled task',
-          date: new Date(task.dueDate),
+          date,
+          dateOnly,
           department: task.department as Department,
           status: task.status,
           priority: task.priority,
           href: taskHref(task.department, task.id),
-          meta: { taskType: task.taskType, isRequest: task.isRequest, postType: task.postType, platform: task.platform },
+          meta: { requestedByDepartment: task.requestedByDepartment, taskType: task.taskType, isRequest: task.isRequest, postType: task.postType, platform: task.platform },
         })
       }
 
@@ -178,7 +182,7 @@ export function useUnifiedCalendarData({ startDate, endDate }: UseUnifiedCalenda
       })
 
     return () => controller.abort()
-  }, [startISO, endISO, version])
+  }, [startISO, endISO, version, readTasks])
 
   return { items, loading, error, unavailable, refetch }
 }

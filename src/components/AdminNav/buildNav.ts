@@ -119,11 +119,10 @@ export function buildNavAreas({ access, collections, globals }: BuildNavInput): 
 
   const teamLinks: NavItem[] = []
   if (isScrimViewer(access)) {
-    // Managers reach every team from the Scrim Analytics dashboard itself. Team names are
-    // not part of the resolved access model, so team-scoped links fall back to their id.
+    // Managers reach every team from the Scrim Analytics dashboard itself.
     if (!access.canManagePeople) {
       for (const id of teamIdsOf(access)) {
-        teamLinks.push(view('/scrim-team', `Team #${id}`, 'users', { teamId: String(id) }))
+        teamLinks.push(view('/scrim-team', access.teamNames?.[id] || `Team #${id}`, 'users', { teamId: String(id) }))
       }
     }
   }
@@ -161,7 +160,7 @@ export function buildNavAreas({ access, collections, globals }: BuildNavInput): 
         when(isScrimViewer(access), view('/scrim-dashboard', 'Scrim Analytics', 'swords')),
         ...teamLinks,
         when(isPugAdmin(access), view('/pug-dashboard', 'PUG Dashboard', 'gamepad')),
-        when(has('discord-polls'), view('/schedules', 'Schedules', 'calendar-days')),
+        when(!isLimited(access) && has('discord-polls'), view('/schedules', 'Schedules', 'calendar-days')),
         when(has('faceit-leagues'), collection('faceit-leagues', 'FaceIt', 'trophy')),
         // Heroes and Maps share one tabbed reference page (/admin/game-data) instead of two entries.
         when(has('heroes') || has('maps'), view('/game-data', 'Heroes & Maps', 'sparkles')),

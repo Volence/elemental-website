@@ -1,5 +1,6 @@
 'use client'
 
+import { withOrgPrefix } from '@/utilities/teamName'
 import React, { useState, useEffect, useMemo } from 'react'
 import { Radio, Tv, Globe, ChevronDown, ChevronRight } from 'lucide-react'
 
@@ -207,7 +208,7 @@ export function StreamTrackerView() {
         <div>
           <h2><Tv size={20} /> Stream Coverage Tracker</h2>
           <p className="stream-tracker__subtitle">
-            See which teams haven't been streamed recently so everyone gets fair coverage.
+            See which teams haven’t been streamed recently so everyone gets fair coverage.
           </p>
         </div>
       </div>
@@ -276,7 +277,7 @@ export function StreamTrackerView() {
                         </div>
 
                         <div className="stream-tracker__team-name">
-                          ELMT {info.team.name}
+                          {withOrgPrefix(info.team.name)}
                         </div>
 
                         <div className="stream-tracker__last-stream">

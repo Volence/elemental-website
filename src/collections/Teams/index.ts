@@ -1,3 +1,7 @@
+import { selectFaceitSeason } from '@/utilities/activeFaceitSeason'
+import { relId } from '@/utilities/productionCoverage'
+import { checkTeamEdit, lockTeamEdit } from './hooks/editor'
+import { SCHEDULE_TIMEZONES } from '@/utilities/scheduleTimezones'
 import { revalidateTeamsAfterChange, revalidateTeamsAfterDelete } from './hooks/revalidateTeams'
 import type { CollectionConfig } from 'payload'
 
@@ -547,40 +551,7 @@ export const Teams: CollectionConfig = {
               admin: {
                 description: 'Timezone for availability calendars and schedule display',
               },
-              options: [
-                // North America
-                { label: 'EST (America/New_York)', value: 'America/New_York' },
-                { label: 'CST (America/Chicago)', value: 'America/Chicago' },
-                { label: 'MST (America/Denver)', value: 'America/Denver' },
-                { label: 'PST (America/Los_Angeles)', value: 'America/Los_Angeles' },
-                { label: 'AST (America/Halifax)', value: 'America/Halifax' },
-                // South America
-                { label: 'BRT (America/Sao_Paulo)', value: 'America/Sao_Paulo' },
-                { label: 'ART (America/Argentina/Buenos_Aires)', value: 'America/Argentina/Buenos_Aires' },
-                { label: 'CLT (America/Santiago)', value: 'America/Santiago' },
-                // Europe
-                { label: 'GMT (Europe/London)', value: 'Europe/London' },
-                { label: 'CET (Europe/Berlin)', value: 'Europe/Berlin' },
-                { label: 'EET (Europe/Helsinki)', value: 'Europe/Helsinki' },
-                { label: 'MSK (Europe/Moscow)', value: 'Europe/Moscow' },
-                { label: 'WET (Europe/Lisbon)', value: 'Europe/Lisbon' },
-                // Middle East / Africa
-                { label: 'SAST (Africa/Johannesburg)', value: 'Africa/Johannesburg' },
-                { label: 'EAT (Africa/Nairobi)', value: 'Africa/Nairobi' },
-                { label: 'GST (Asia/Dubai)', value: 'Asia/Dubai' },
-                // Asia
-                { label: 'IST (Asia/Kolkata)', value: 'Asia/Kolkata' },
-                { label: 'SGT (Asia/Singapore)', value: 'Asia/Singapore' },
-                { label: 'JST (Asia/Tokyo)', value: 'Asia/Tokyo' },
-                { label: 'KST (Asia/Seoul)', value: 'Asia/Seoul' },
-                { label: 'CST (Asia/Shanghai)', value: 'Asia/Shanghai' },
-                { label: 'HKT (Asia/Hong_Kong)', value: 'Asia/Hong_Kong' },
-                // Oceania
-                { label: 'AWST (Australia/Perth)', value: 'Australia/Perth' },
-                { label: 'ACST (Australia/Adelaide)', value: 'Australia/Adelaide' },
-                { label: 'AEST (Australia/Sydney)', value: 'Australia/Sydney' },
-                { label: 'NZST (Pacific/Auckland)', value: 'Pacific/Auckland' },
-              ],
+              options: SCHEDULE_TIMEZONES,
             },
             {
               name: 'nextWeekReleaseDay',
@@ -770,6 +741,7 @@ export const Teams: CollectionConfig = {
     },
   ],
   hooks: {
+    beforeOperation: [lockTeamEdit],
     afterChange: [
       createAuditLogHook('teams'),
       revalidateTeamsAfterChange,
@@ -809,70 +781,33 @@ export const Teams: CollectionConfig = {
         // Skip if this update is from Discord card system (to prevent loops)
         if (req.context?.skipDiscordUpdate) return
 
-        // NEW TEAM CREATED - Refresh all cards to maintain sort order
-        if (operation === 'create') {
-          if (typeof globalThis !== 'undefined') {
-            setImmediate(async () => {
-              try {
-                const { refreshAllTeamCards } = await import('../../discord/services/teamCards')
-                await refreshAllTeamCards()
-              } catch (error) {
-                console.error('Failed to refresh Discord team cards:', error)
-              }
-            })
-          }
-          return
-        }
-
-        // EXISTING TEAM UPDATED - Only update if specific fields changed
         if (operation === 'update') {
-          // Check if any trigger fields changed (deep comparison for arrays)
-          const rosterChanged = JSON.stringify(doc.roster) !== JSON.stringify(previousDoc?.roster)
-          const subsChanged = JSON.stringify(doc.subs) !== JSON.stringify(previousDoc?.subs)
-          const managerChanged = JSON.stringify(doc.manager) !== JSON.stringify(previousDoc?.manager)
-          const coachesChanged = JSON.stringify(doc.coaches) !== JSON.stringify(previousDoc?.coaches)
-          const logoChanged = doc.logo !== previousDoc?.logo
-          const ratingChanged = doc.competitiveRating !== previousDoc?.competitiveRating
-          const nameChanged = doc.name !== previousDoc?.name
-          const messageIdChanged = doc.discordCardMessageId !== previousDoc?.discordCardMessageId
-          
-          // Only messageId changed? Skip (this is us saving the message ID)
-          if (messageIdChanged && !rosterChanged && !subsChanged && !managerChanged && !coachesChanged && !logoChanged && !ratingChanged && !nameChanged) {
-            return
-          }
-
-          const triggersChanged = rosterChanged || subsChanged || managerChanged || coachesChanged || logoChanged || ratingChanged || nameChanged
-
-          if (!triggersChanged) return
-          
-
-          // Trigger Discord card update (async, don't block save)
-          if (typeof globalThis !== 'undefined') {
-            setImmediate(async () => {
-              try {
-                const { postOrUpdateTeamCard } = await import('../../discord/services/teamCards')
-                // Pass previousDoc's message ID as fallback in case the field was cleared during save
-                const fallbackMessageId = previousDoc?.discordCardMessageId || doc.discordCardMessageId || null
-                await postOrUpdateTeamCard({ teamId: doc.id, fallbackMessageId })
-              } catch (error) {
-                console.error('Failed to update Discord team card:', error)
-              }
-            })
-          }
+          const fields = ['roster', 'subs', 'manager', 'coaches', 'captain', 'coCaptain', 'logo', 'name', 'slug', 'active',
+            'rating', 'region', 'competitiveRating', 'currentFaceitLeague', 'brandingPrimary', 'faceitEnabled', 'faceitTeamId']
+          if (!fields.some(key => JSON.stringify(doc[key]) !== JSON.stringify(previousDoc?.[key]))) return
         }
+
+        setImmediate(async () => {
+          try {
+            const { postOrUpdateTeamCard } = await import('../../discord/services/teamCards')
+            await postOrUpdateTeamCard({ teamId: doc.id })
+          } catch (error) {
+            console.error('Failed to update Discord team card:', error)
+          }
+        })
       },
       () => { invalidateTeamsCache() },
     ],
     afterDelete: [
       revalidateTeamsAfterDelete,
       createAuditLogDeleteHook('teams'),
-      // Refresh all Discord cards when team is deleted to maintain sort order
+      // Remove the deleted team's card without rebuilding the channel.
       async ({ doc }) => {
         if (typeof globalThis !== 'undefined') {
           setImmediate(async () => {
             try {
-              const { refreshAllTeamCards } = await import('../../discord/services/teamCards')
-              await refreshAllTeamCards()
+              const { postOrUpdateTeamCard } = await import('../../discord/services/teamCards')
+              await postOrUpdateTeamCard({ teamId: doc.id })
             } catch (error) {
               console.error('Failed to refresh Discord team cards after deletion:', error)
             }
@@ -882,9 +817,10 @@ export const Teams: CollectionConfig = {
       () => { invalidateTeamsCache() },
     ],
     beforeValidate: [
-      async ({ data, operation }) => {
+      checkTeamEdit,
+      async ({ data, operation, originalDoc }) => {
         // Ensure slug is always generated from name if missing
-        if (data?.name && !data?.slug) {
+        if (data?.name && !data?.slug && (!originalDoc?.slug || 'slug' in data)) {
           data.slug = formatSlug(data.name)
         }
         return data
@@ -892,25 +828,9 @@ export const Teams: CollectionConfig = {
     ],
     beforeChange: [
       async ({ data, req, operation, originalDoc }) => {
-        // Preserve discordCardMessageId - this readOnly field may not be included
-        // in admin form submissions, which would cause it to be cleared and
-        // result in duplicate Discord cards being posted instead of edited
-        if (operation === 'update' && !data.discordCardMessageId) {
-          try {
-            const teamId = data.id || req.data?.id
-            if (teamId) {
-              const existingDoc = await req.payload.findByID({
-                collection: 'teams',
-                id: teamId,
-                depth: 0,
-              })
-              if (existingDoc?.discordCardMessageId) {
-                data.discordCardMessageId = existingDoc.discordCardMessageId
-              }
-            }
-          } catch (e) {
-            // Don't block save if lookup fails
-          }
+        // Only the card service assigns or clears message IDs. A stale form must not restore an old slot.
+        if (operation === 'update' && !req.context?.skipDiscordUpdate) {
+          data.discordCardMessageId = originalDoc?.discordCardMessageId
         }
 
         // Cache logo filename for fast list view display
@@ -926,87 +846,31 @@ export const Teams: CollectionConfig = {
           } catch (e) {
             // Ignore errors, keep existing logoFilename
           }
-        } else if (!data.logo) {
+        } else if (data.logo === null) {
           data.logoFilename = null
         }
         
-        // Auto-create/update FaceitSeason when currentFaceitLeague is selected
-        // Only run on update (not create) since we need a valid team ID
-        // Admin form submissions carry the id in data; local API updates (the season
-        // rollover, scripts) only have it on originalDoc.
-        const teamId = data.id || req.data?.id || originalDoc?.id
-        const hasValidTeamId = teamId && typeof teamId === 'number' && !isNaN(teamId)
-        
-        if (operation === 'update' && hasValidTeamId && data.faceitEnabled && data.currentFaceitLeague && data.faceitTeamId) {
-          try {
-            const league = await req.payload.findByID({
-              collection: 'faceit-leagues',
-              id: data.currentFaceitLeague,
+        const faceit = { ...originalDoc, ...data }
+        const leagueId = relId(faceit.currentFaceitLeague)
+        if (operation === 'update' && originalDoc?.id && (
+          leagueId !== relId(originalDoc.currentFaceitLeague) ||
+          faceit.faceitEnabled !== originalDoc.faceitEnabled ||
+          faceit.faceitTeamId !== originalDoc.faceitTeamId
+        )) {
+          if (faceit.faceitEnabled && leagueId && faceit.faceitTeamId) {
+            const league = await req.payload.findByID({ collection: 'faceit-leagues', id: leagueId, req, depth: 0 })
+            const season = await selectFaceitSeason(req.payload, req, originalDoc.id, faceit.faceitTeamId, league)
+            data.currentFaceitSeason = season.id
+          } else {
+            await req.payload.update({
+              collection: 'faceit-seasons', req,
+              where: { and: [{ team: { equals: originalDoc.id } }, { isActive: { equals: true } }] },
+              data: { isActive: false },
             })
-            
-            // Check if season already exists for this team and league
-            const existingSeasons = await req.payload.find({
-              collection: 'faceit-seasons',
-              where: {
-                and: [
-                  { team: { equals: teamId } },
-                  { faceitLeague: { equals: data.currentFaceitLeague } },
-                ],
-              },
-            })
-            
-            if (existingSeasons.docs.length === 0) {
-              // Mark old seasons as inactive
-              await req.payload.update({
-                collection: 'faceit-seasons',
-                where: {
-                  and: [
-                    { team: { equals: teamId } },
-                    { isActive: { equals: true } },
-                  ],
-                },
-                data: { isActive: false },
-              })
-              
-              // Create new active season
-              const newSeason = await req.payload.create({
-                collection: 'faceit-seasons',
-                data: {
-                  team: teamId,
-                  faceitLeague: data.currentFaceitLeague,
-                  faceitTeamId: data.faceitTeamId,
-                  seasonName: league.name,
-                  division: league.division,
-                  region: league.region,
-                  conference: league.conference || '',
-                  championshipId: league.championshipId || '',
-                  leagueId: league.leagueId,
-                  seasonId: league.seasonId,
-                  stageId: league.stageId,
-                  isActive: true,
-                },
-              })
-              
-              // Link the new season back to the team
-              data.currentFaceitSeason = newSeason.id
-            } else {
-              // Season exists, ensure it's marked as active
-              const season = existingSeasons.docs[0]
-              if (!season.isActive) {
-                await req.payload.update({
-                  collection: 'faceit-seasons',
-                  id: season.id,
-                  data: { isActive: true },
-                })
-              }
-              data.currentFaceitSeason = season.id
-            }
-          } catch (error) {
-            console.error('[Teams beforeChange] Error auto-creating FaceIt season:', error)
-            // Don't block the save, just log the error
+            data.currentFaceitSeason = null
           }
         }
-        
+
         return data
       },
     ],

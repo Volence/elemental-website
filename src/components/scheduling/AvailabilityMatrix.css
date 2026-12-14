@@ -515,3 +515,19 @@
     border-spacing: 2px;
   }
 }
+
+.avail-matrix__notes {
+  margin-bottom: 1rem;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.avail-matrix__notes summary {
+  cursor: pointer;
+  color: #00e5ff;
+}
+
+.avail-matrix__notes p {
+  margin: 0.5rem 0;
+  white-space: pre-wrap;
+}

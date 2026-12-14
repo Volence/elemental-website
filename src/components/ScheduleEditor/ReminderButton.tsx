@@ -8,6 +8,8 @@ import { postScrimReminderAction } from '@/actions/post-scrim-reminder'
 interface ReminderButtonProps {
   dayDate: string
   blockTime?: string
+  blockId?: string
+  expectedLastUpdated?: string | null
   /** Activity name shown in the button/modal copy, e.g. "Scrim", "Warmup", "VOD Review" */
   activityLabel?: string
   hasOpponent: boolean
@@ -22,6 +24,8 @@ interface ReminderButtonProps {
 export const ReminderButton: React.FC<ReminderButtonProps> = ({ 
   dayDate, 
   blockTime,
+  blockId,
+  expectedLastUpdated,
   activityLabel = 'Scrim',
   hasOpponent, 
   reminderPosted,
@@ -35,10 +39,11 @@ export const ReminderButton: React.FC<ReminderButtonProps> = ({
   if (!id) return null
 
   const handlePost = async () => {
+    if (isModified || isPosting) return
     setShowModal(false)
     setIsPosting(true)
     try {
-      const result = await postScrimReminderAction(Number(id), dayDate, blockTime)
+      const result = await postScrimReminderAction(Number(id), dayDate, blockTime, expectedLastUpdated, blockId)
       if (result.success) {
         toast.success(`${activityLabel} reminder posted!`)
         onReminderPosted()
@@ -90,9 +95,9 @@ export const ReminderButton: React.FC<ReminderButtonProps> = ({
                   <AlertTriangle size={14} /> You have unsaved changes. Save first to ensure the latest info is posted.
                 </p>
               )}
-              <p>Post a reminder for <strong>{dayDate}</strong> to the <strong>Schedule thread</strong>?</p>
+              <p>Post a reminder for <strong>{dayDate}{blockTime && ` at ${blockTime}`}</strong> to the <strong>Schedule thread</strong>?</p>
               {reminderPosted && (
-                <p className="schedule-editor__modal-hint">Note: A reminder was already posted for this day.</p>
+                <p className="schedule-editor__modal-hint">A reminder was already posted for this block.</p>
               )}
             </div>
             <div className="schedule-editor__modal-actions">
@@ -107,8 +112,9 @@ export const ReminderButton: React.FC<ReminderButtonProps> = ({
                 type="button"
                 className="schedule-editor__modal-confirm schedule-editor__modal-confirm--reminder"
                 onClick={handlePost}
+                disabled={isModified || isPosting}
               >
-                {reminderPosted ? 'Post Again' : 'Post Reminder'}
+                {isModified ? 'Save first' : reminderPosted ? 'Post Again' : 'Post Reminder'}
               </button>
             </div>
           </div>

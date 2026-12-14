@@ -10,6 +10,9 @@ import {
   buildSchedulePosts,
   postIsMomentsOld,
   scheduleMatchesWhere,
+  scheduleDayStart,
+  nextBroadcastWeek,
+  postIsFromEarlierWeek,
   shouldStartNewWeek,
   type MentionStyle,
   type ScheduleMatch,
@@ -23,8 +26,8 @@ import {
  * State lives on the production-dashboard global: the two channel ids the
  * admin configures and the message ids of the current week's post. A save
  * on any match in the post (or the checkbox itself) schedules a debounced
- * refresh that edits those messages in place. Nothing is posted until a
- * production manager has clicked Post once for the week.
+ * refresh of the posted selection. Manual posts and the weekly rollover
+ * can start a new selection.
  */
 
 const GLOBAL_SLUG = 'production-dashboard' as const
@@ -98,44 +101,39 @@ export function readChannels(global: any): SchedulePostChannels {
   }
 }
 
-/**
- * Matches with coverage that are ticked for the schedule: the upcoming ones, plus `keepIds` (the
- * matches already in the post) even once they have been played.
- */
-export async function fetchScheduleMatches(payload: Payload, keepIds: number[] = []): Promise<ScheduleMatch[]> {
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
-  const result = await payload.find({
-    collection: 'matches',
-    where: scheduleMatchesWhere(today, keepIds),
-    sort: 'date',
-    limit: 100,
-    depth: 2,
-    overrideAccess: true,
-  })
-  return (result.docs as unknown as ScheduleMatch[]).filter((m) => {
-    const cov = m.productionWorkflow?.coverageStatus
-    return cov === 'partial' || cov === 'full'
-  })
+async function readSchedule(payload: Payload) {
+  const global = await payload.findGlobal({ slug: GLOBAL_SLUG, depth: 0, overrideAccess: true })
+  return { state: readState(global), channels: readChannels(global) }
 }
 
-export interface BuildOptions {
-  /** Keep matches already in the week's post after they are played. Off only for a fresh week's post. */
-  keepPosted?: boolean
+interface BuildOptions {
+  schedule?: Awaited<ReturnType<typeof readSchedule>>
+  matchIds?: number[]
+  refreshing?: boolean
+  now?: Date
+  before?: Date
 }
 
 export async function buildProductionSchedule(
   payload: Payload,
   mentionStyle: MentionStyle,
-  { keepPosted = true }: BuildOptions = {},
+  { schedule, matchIds, refreshing = false, now = new Date(), before }: BuildOptions = {},
 ): Promise<ScheduleBuild> {
-  const global = await payload.findGlobal({ slug: GLOBAL_SLUG, depth: 0, overrideAccess: true })
-  const state = readState(global)
-  const matches = await fetchScheduleMatches(payload, keepPosted ? state.matchIds : [])
+  const { state, channels } = schedule ?? await readSchedule(payload)
+  const ids = refreshing ? state.matchIds : matchIds
+  const result = await payload.find({
+    collection: 'matches',
+    where: scheduleMatchesWhere(scheduleDayStart(now, refreshing), ids, refreshing, before),
+    sort: 'date',
+    limit: 100,
+    depth: 2,
+    overrideAccess: true,
+  })
+  const matches = result.docs as unknown as ScheduleMatch[]
   return {
     posts: buildSchedulePosts(matches, { mentionStyle }),
     matches,
-    channels: readChannels(global),
+    channels,
     state,
   }
 }
@@ -167,6 +165,7 @@ async function saveState(payload: Payload, state: SchedulePostState): Promise<vo
 export interface PostScheduleArgs {
   /** 'update' edits the messages on record; 'new' posts fresh ones and leaves the old for reference. */
   mode: 'update' | 'new'
+  matchIds?: number[]
   postedBy?: string | null
 }
 
@@ -177,6 +176,8 @@ export interface PostScheduleResult {
   matchCount: number
 }
 
+export class ScheduleSelectionChanged extends Error {}
+
 /**
  * Send or update both posts. Either channel may be unset, in which case that
  * post is skipped; at least one must be configured.
@@ -185,19 +186,32 @@ export function postProductionSchedule(payload: Payload, args: PostScheduleArgs)
   return withKeyedLock(POST_LOCK, () => writeProductionSchedule(payload, args))
 }
 
-async function writeProductionSchedule(payload: Payload, { mode, postedBy }: PostScheduleArgs): Promise<PostScheduleResult> {
-  const build = await buildProductionSchedule(payload, 'discord', { keepPosted: mode === 'update' })
+async function writeProductionSchedule(
+  payload: Payload,
+  { mode, postedBy, matchIds }: PostScheduleArgs,
+  build?: ScheduleBuild,
+): Promise<PostScheduleResult> {
+  build ??= await buildProductionSchedule(payload, 'discord', { matchIds })
+  if (matchIds && (build.posts.matchIds.length !== matchIds.length || matchIds.some(id => !build.posts.matchIds.includes(id)))) {
+    throw new ScheduleSelectionChanged('The selection has changed. Reload the Schedule Builder and review the matches before posting.')
+  }
   if (!build.channels.staff && !build.channels.public) {
     throw new Error('No Discord channels configured for the broadcast schedule')
   }
 
   const { state } = build
-  const replace = mode === 'new'
+  const firstId = state.staffMessageIds[0] ?? state.publicMessageIds[0]
+  const replace = mode === 'new' || (!!firstId && postIsFromEarlierWeek(firstId))
   // A new post leaves the old one in the channel, unless that one only went out moments ago
   // (a refresh that resent the post just before a lead pressed the button).
   const carried = (ids: string[]) => (replace && !postIsMomentsOld(ids[0]) ? [] : ids)
-  const updated = mode === 'update' && (state.staffMessageIds.length > 0 || state.publicMessageIds.length > 0)
+  const updated = !replace && (state.staffMessageIds.length > 0 || state.publicMessageIds.length > 0)
 
+  const post = {
+    matchIds: build.posts.matchIds,
+    postedAt: new Date().toISOString(),
+    postedBy: postedBy ?? state.postedBy,
+  }
   let staffIds: string[] = []
   if (build.channels.staff) {
     const channel = await fetchTextChannel(build.channels.staff)
@@ -207,7 +221,7 @@ async function writeProductionSchedule(payload: Payload, { mode, postedBy }: Pos
     }))
     staffIds = await syncScheduleMessages(channel, carried(state.staffMessageIds), staffMessages, { replace })
     // Saved now: if the public post fails, the next run must not send these again.
-    await saveState(payload, { ...state, staffMessageIds: staffIds })
+    await saveState(payload, { ...post, staffMessageIds: staffIds, publicMessageIds: carried(state.publicMessageIds) })
   }
 
   let publicIds: string[] = []
@@ -219,9 +233,7 @@ async function writeProductionSchedule(payload: Payload, { mode, postedBy }: Pos
   await saveState(payload, {
     staffMessageIds: staffIds,
     publicMessageIds: publicIds,
-    matchIds: build.posts.matchIds,
-    postedAt: new Date().toISOString(),
-    postedBy: postedBy ?? build.state.postedBy,
+    ...post,
   })
 
   return { updated, staffMessageIds: staffIds, publicMessageIds: publicIds, matchCount: build.posts.matchIds.length }
@@ -235,10 +247,12 @@ export async function refreshProductionSchedule(): Promise<void> {
   if (!getDiscordClient()) return
   const payload = await getPayload({ config: configPromise })
   await withKeyedLock(POST_LOCK, async () => {
-    const global = await payload.findGlobal({ slug: GLOBAL_SLUG, depth: 0, overrideAccess: true })
-    const state = readState(global)
-    if (state.staffMessageIds.length === 0 && state.publicMessageIds.length === 0) return
-    const result = await writeProductionSchedule(payload, { mode: 'update' })
+    const schedule = await readSchedule(payload)
+    const { state } = schedule
+    const firstId = state.staffMessageIds[0] ?? state.publicMessageIds[0]
+    if (!firstId || postIsFromEarlierWeek(firstId) || state.matchIds.length === 0) return
+    const build = await buildProductionSchedule(payload, 'discord', { refreshing: true, schedule })
+    const result = await writeProductionSchedule(payload, { mode: 'update' }, build)
     console.log(`[ProductionSchedulePost] refreshed (${result.matchCount} matches)`)
   })
 }
@@ -291,6 +305,9 @@ export function startWeeklySchedulePost(): void {
 }
 
 export function stopWeeklySchedulePost(): void {
+  if (refreshTimer) clearTimeout(refreshTimer)
+  refreshTimer = null
+  refreshQueued = false
   if (weeklyTimer) {
     clearInterval(weeklyTimer)
     weeklyTimer = null
@@ -303,13 +320,13 @@ export async function runWeeklySchedulePostCheck(now: Date = new Date()): Promis
   try {
     const payload = await getPayload({ config: configPromise })
     await withKeyedLock(POST_LOCK, async () => {
-      const global = await payload.findGlobal({ slug: GLOBAL_SLUG, depth: 0, overrideAccess: true })
-      const state = readState(global)
+      const schedule = await readSchedule(payload)
+      const { state } = schedule
       const firstId = state.staffMessageIds[0] ?? state.publicMessageIds[0]
       if (!shouldStartNewWeek(firstId, now)) return
-      const build = await buildProductionSchedule(payload, 'discord', { keepPosted: false })
+      const build = await buildProductionSchedule(payload, 'discord', { now, schedule, before: nextBroadcastWeek(now) })
       if (build.posts.matchIds.length === 0) return
-      const result = await writeProductionSchedule(payload, { mode: 'new', postedBy: 'Weekly auto-post' })
+      const result = await writeProductionSchedule(payload, { mode: 'new', postedBy: 'Weekly auto-post' }, build)
       console.log(`[ProductionSchedulePost] new week posted (${result.matchCount} matches)`)
     })
   } catch (err) {

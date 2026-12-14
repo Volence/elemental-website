@@ -6,6 +6,8 @@
 export interface PlayerSlot {
   role: string
   playerId: string | null
+  playerIds?: string[]
+  isTrial?: boolean
   isRinger?: boolean
   ringerName?: string
 }
@@ -41,6 +43,7 @@ export function getBlockActivity(block: { activity?: string; scrim?: { isScrim?:
 
 export interface TimeBlock {
   id: string // Unique ID for React keys
+  startTime?: string
   time: string // e.g., "8-10 EST"
   activity?: ActivityType
   slots: PlayerSlot[]
@@ -69,6 +72,7 @@ export interface TimeBlockOutcome {
 }
 
 export interface VoteData {
+  isoDate?: string
   date: string
   voterCount: number
   voters: Array<{
@@ -79,12 +83,14 @@ export interface VoteData {
   roleBreakdown?: Record<string, number> | null
   /** Per-slot availability from calendar responses (not present for poll-based) */
   timeSlots?: Array<{
+    startTime?: string
     time: string
-    voters: Array<{ id: string; username: string; displayName: string }>
+    voters: Array<{ id: string; username: string; displayName: string; status?: 'available' | 'maybe' }>
   }>
 }
 
 export interface DaySchedule {
+  isoDate?: string
   date: string
   enabled: boolean
   useAllMembers?: boolean

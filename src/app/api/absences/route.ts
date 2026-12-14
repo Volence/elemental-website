@@ -1,6 +1,11 @@
+import { dateFromKey, toDateKey } from '@/utilities/weeklyCalendars'
 import { NextRequest, NextResponse } from 'next/server'
 import { getPayload } from 'payload'
 import configPromise from '@payload-config'
+
+function validDate(value: unknown): value is string {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && toDateKey(dateFromKey(value)) === value
+}
 
 async function getDiscordIdentity(request: NextRequest) {
   const payloadToken = request.cookies.get('payload-token')?.value
@@ -29,6 +34,26 @@ export async function GET(request: NextRequest) {
     const payload = await getPayload({ config: configPromise })
     const today = new Date().toISOString().split('T')[0]
 
+    const start = request.nextUrl.searchParams.get('start')
+    const end = request.nextUrl.searchParams.get('end')
+    if ((start || end) && (!validDate(start) || !validDate(end) || start > end)) {
+      return NextResponse.json({ error: 'Invalid date range' }, { status: 400 })
+    }
+    if (start && end) {
+      // Editors only need the days to exclude, including earlier days this week.
+      const result = await payload.find({
+        collection: 'absences',
+        where: { and: [
+          { team: { equals: Number(teamId) } },
+          { type: { equals: 'absence' } },
+          { startDate: { less_than_equal: end } },
+          { endDate: { greater_than_equal: start } },
+        ] },
+        depth: 0, pagination: false,
+        select: { type: true, discordId: true, startDate: true, endDate: true },
+      })
+      return NextResponse.json({ absences: result.docs })
+    }
     const result = await payload.find({
       collection: 'absences',
       where: {
@@ -65,6 +90,9 @@ export async function POST(request: NextRequest) {
 
     const payload = await getPayload({ config: configPromise })
 
+    if (!validDate(startDate) || !validDate(endDate) || startDate > endDate) {
+      return NextResponse.json({ error: 'Choose a valid start and end date.' }, { status: 400 })
+    }
     const people = await payload.find({
       collection: 'people',
       where: { discordId: { equals: discordUser.id } },

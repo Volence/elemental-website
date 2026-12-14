@@ -200,3 +200,22 @@ describe('detectSeasons', () => {
     expect(d.rolloverAvailable).toBe(false)
   })
 })
+
+it('separates conferences within one stage and assigns the right championship', () => {
+  const tree = { regions: [{ code: 'NA', divisions: [{ name: 'Open', stages: [
+    { id: 'split', name: 'Regular Season', conferences: [
+      { name: 'East', championship_id: 'east' }, { name: 'West', championship_id: 'west' },
+    ] },
+  ] }] }] }
+  const plan = buildRolloverPlan({
+    season: SEASON10, tree, teams, leagueId: 'league-1', existingLeagues: [],
+    subscriptions: new Map([['west', [{ teamId: 'ft-garden', name: 'Garden' }]]]),
+  })
+  expect(new Set(plan.leagues.map(l => l.key)).size).toBe(2)
+  expect(plan.assignments[0].toName).toContain('West')
+})
+it('rejects malformed registration pages and stalled offsets', async () => {
+  for (const page of [{}, { items: [{ team: { team_id: 'one' } }], end: 0 }]) {
+    await expect(fetchAllSubscriptions('cup', async () => Response.json(page))).rejects.toThrow()
+  }
+})

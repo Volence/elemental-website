@@ -21,7 +21,7 @@ interface Match {
   id: number
   date: string
   opponent: string
-  result?: 'win' | 'loss' | 'unknown'
+  result?: 'win' | 'loss' | 'pending' | 'draw'
   score?: string
   elmtScore?: number
   opponentScore?: number
@@ -47,48 +47,35 @@ interface CompetitiveSectionProps {
 export default function CompetitiveSection({ teamId }: CompetitiveSectionProps) {
   const [standing, setStanding] = useState<Standing | null>(null)
   const [playoff, setPlayoff] = useState<PlayoffData | null>(null)
-  const [historicalSeasons, setHistoricalSeasons] = useState<Standing[]>([])
   const [scheduledMatches, setScheduledMatches] = useState<Match[]>([])
   const [recentResults, setRecentResults] = useState<Match[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [showHistory, setShowHistory] = useState(false)
   const [showPastMatches, setShowPastMatches] = useState(false)
   const [withdrawn, setWithdrawn] = useState(false)
 
   useEffect(() => {
-    async function fetchData() {
-      try {
-        setLoading(true)
-        setError(null)
-
-        // Fetch standings
-        const standingsRes = await fetch(`/api/faceit/standings/${teamId}`)
-        if (!standingsRes.ok) throw new Error('Failed to fetch standings')
-        const standingsData = await standingsRes.json()
-        
-        setStanding(standingsData.currentSeason)
-        setWithdrawn(!!standingsData.withdrawn)
-        setPlayoff(standingsData.playoff || null)
-        setHistoricalSeasons(standingsData.historicalSeasons || [])
-
-        // Fetch matches
-        const matchesRes = await fetch(`/api/faceit/matches/${teamId}`)
-        if (!matchesRes.ok) throw new Error('Failed to fetch matches')
-        const matchesData = await matchesRes.json()
-        
-        setScheduledMatches((matchesData.scheduled || []).filter((m: Match) => m.opponent.toUpperCase() !== 'BYE'))
-        setRecentResults((matchesData.results || []).filter((m: Match) => m.opponent.toUpperCase() !== 'BYE'))
-
-      } catch (err: any) {
-        console.error('Error fetching FaceIt data:', err)
-        setError(err.message || 'Failed to load competitive data')
-      } finally {
-        setLoading(false)
-      }
+    const controller = new AbortController()
+    const read = async (path: string) => {
+      const response = await fetch(`/api/faceit/${path}/${teamId}`, { signal: controller.signal })
+      if (!response.ok) throw new Error(path)
+      return response.json()
     }
-
-    fetchData()
+    setLoading(true)
+    Promise.allSettled([read('standings'), read('matches')]).then(([table, games]) => {
+      if (controller.signal.aborted) return
+      const data = table.status === 'fulfilled' ? table.value : null
+      const matches = games.status === 'fulfilled' ? games.value : null
+      const visible = (match: Match) => match.opponent?.toUpperCase() !== 'BYE'
+      setStanding(data?.currentSeason ?? null)
+      setWithdrawn(!!data?.withdrawn)
+      setPlayoff(data?.playoff ?? null)
+      setScheduledMatches((matches?.scheduled || []).filter(visible))
+      setRecentResults((matches?.results || []).filter(visible))
+      setError(!data ? 'Standings are temporarily unavailable.' : !matches ? 'Matches are temporarily unavailable.' : null)
+      setLoading(false)
+    })
+    return () => controller.abort()
   }, [teamId])
 
   if (loading) {
@@ -102,7 +89,7 @@ export default function CompetitiveSection({ teamId }: CompetitiveSectionProps) 
     )
   }
 
-  if (error || (!standing && !playoff)) {
+  if (!standing && !playoff && !scheduledMatches.length && !recentResults.length) {
     return null // Don't show section if no data at all
   }
 
@@ -128,11 +115,12 @@ export default function CompetitiveSection({ teamId }: CompetitiveSectionProps) 
               🏆 FaceIt Competitive
             </h2>
             <div className="px-3 py-1 bg-cyan-500/20 border border-cyan-500/30 rounded-md text-sm font-medium text-cyan-300">
-              {standing?.season || playoff?.season || ''}
+              {standing?.season || playoff?.season || 'Matches'}
             </div>
           </div>
         </div>
 
+        {error && <p className="px-6 py-3 text-sm text-slate-300">{error}</p>}
         {/* Current Season Standings */}
         {standing && withdrawn && (
         <div className="p-6">
@@ -148,7 +136,7 @@ export default function CompetitiveSection({ teamId }: CompetitiveSectionProps) 
             <div>
               <div className="text-sm text-slate-400 uppercase tracking-wide mb-1">Rank</div>
               <div className="text-3xl font-bold text-white">
-                {standing.rank} <span className="text-lg text-slate-400 font-normal">of {standing.totalTeams}</span>
+                {standing.rank ?? '—'} {standing.totalTeams != null && <span className="text-lg text-slate-400 font-normal">of {standing.totalTeams}</span>}
               </div>
             </div>
             <div>
@@ -163,7 +151,6 @@ export default function CompetitiveSection({ teamId }: CompetitiveSectionProps) 
         {playoff && (() => {
           const playoffUpcoming = scheduledMatches.filter(m => m.isPlayoff)
           const playoffResults = recentResults.filter(m => m.isPlayoff)
-          const regularUpcoming = scheduledMatches.filter(m => !m.isPlayoff)
 
           return (
           <div className="px-6 pb-4">
@@ -222,7 +209,7 @@ export default function CompetitiveSection({ teamId }: CompetitiveSectionProps) 
                       className={`flex items-center justify-between p-3 rounded-lg border ${
                         match.result === 'win'
                           ? 'bg-green-500/5 border-green-500/20'
-                          : 'bg-red-500/5 border-red-500/20'
+                          : match.result === 'loss' ? 'bg-red-500/5 border-red-500/20' : 'border-slate-500/20'
                       }`}
                     >
                       <div className="flex-1">
@@ -241,6 +228,8 @@ export default function CompetitiveSection({ teamId }: CompetitiveSectionProps) 
                               ` ${match.elmtScore}-${match.opponentScore}`}
                           </span>
                         )}
+                        {match.result === 'draw' && <span className="text-slate-300">Draw {match.score}</span>}
+                        {match.result === 'pending' && <span className="text-slate-300">Score pending</span>}
                         {match.result === 'loss' && (
                           <span className="px-3 py-1 bg-red-500/20 border border-red-500/30 rounded-md text-sm font-semibold text-red-300">
                             L{match.elmtScore != null && match.opponentScore != null &&
@@ -269,11 +258,11 @@ export default function CompetitiveSection({ teamId }: CompetitiveSectionProps) 
         })()}
 
         {/* Upcoming Matches (regular season) */}
-        {scheduledMatches.filter(m => !m.isPlayoff).length > 0 && (
+        {scheduledMatches.filter(m => !playoff || !m.isPlayoff).length > 0 && (
           <div className="px-6 pb-6">
             <h3 className="text-lg font-semibold text-white mb-3">Upcoming Matches</h3>
             <div className="space-y-2">
-              {scheduledMatches.filter(m => !m.isPlayoff).map((match) => (
+              {scheduledMatches.filter(m => !playoff || !m.isPlayoff).map((match) => (
                   <div
                     key={match.id}
                     className="flex items-center justify-between p-4 bg-slate-800/50 rounded-lg border transition-all border-cyan-500/20 hover:border-cyan-500/40 hover:shadow-[0_0_15px_rgba(6,182,212,0.1)]"
@@ -301,7 +290,7 @@ export default function CompetitiveSection({ teamId }: CompetitiveSectionProps) 
         )}
 
         {/* Past Matches - Collapsible (regular season only, playoff results shown above) */}
-        {recentResults.filter(m => !m.isPlayoff).length > 0 && (
+        {recentResults.filter(m => !playoff || !m.isPlayoff).length > 0 && (
           <div className="px-6 pb-6">
             <button
               className="flex items-center gap-2 text-lg font-semibold text-white mb-3 hover:text-cyan-300 transition-colors"
@@ -310,17 +299,17 @@ export default function CompetitiveSection({ teamId }: CompetitiveSectionProps) 
               <span className="transform transition-transform" style={{ transform: showPastMatches ? 'rotate(90deg)' : 'rotate(0deg)' }}>
                 ▶
               </span>
-              Past Matches ({recentResults.filter(m => !m.isPlayoff).length})
+              Past Matches ({recentResults.filter(m => !playoff || !m.isPlayoff).length})
             </button>
             {showPastMatches && (
               <div className="space-y-2">
-                {recentResults.filter(m => !m.isPlayoff).map((match) => (
+                {recentResults.filter(m => !playoff || !m.isPlayoff).map((match) => (
                     <div
                       key={match.id}
                       className={`flex items-center justify-between p-4 bg-slate-800/50 rounded-lg border transition-colors ${
                         match.result === 'win'
                           ? 'border-green-500/20 hover:border-green-500/40'
-                          : 'border-red-500/20 hover:border-red-500/40'
+                          : match.result === 'loss' ? 'border-red-500/20 hover:border-red-500/40' : 'border-slate-500/20'
                       }`}
                     >
                       <div className="flex-1">
@@ -339,6 +328,8 @@ export default function CompetitiveSection({ teamId }: CompetitiveSectionProps) 
                               ` ${match.elmtScore}-${match.opponentScore}`}
                           </span>
                         )}
+                        {match.result === 'draw' && <span className="text-slate-300">Draw {match.score}</span>}
+                        {match.result === 'pending' && <span className="text-slate-300">Score pending</span>}
                         {match.result === 'loss' && (
                           <span className="px-3 py-1 bg-red-500/20 border border-red-500/30 rounded-md text-sm font-semibold text-red-300">
                             ✗ LOSS{match.elmtScore != null && match.opponentScore != null &&
@@ -364,39 +355,6 @@ export default function CompetitiveSection({ teamId }: CompetitiveSectionProps) 
           </div>
         )}
 
-        {/* Historical Seasons */}
-        {historicalSeasons.length > 0 && (
-          <div className="px-6 pb-6 border-t border-cyan-500/20 pt-6">
-            <button 
-              className="flex items-center gap-2 text-lg font-semibold text-white mb-3 hover:text-cyan-300 transition-colors"
-              onClick={() => setShowHistory(!showHistory)}
-            >
-              <span className="transform transition-transform" style={{ transform: showHistory ? 'rotate(90deg)' : 'rotate(0deg)' }}>
-                ▶
-              </span>
-              Past Seasons ({historicalSeasons.length})
-            </button>
-            {showHistory && (
-              <div className="space-y-2">
-                {historicalSeasons.map((season, idx) => (
-                  <div key={idx} className="flex items-center justify-between p-3 bg-slate-800/30 rounded-lg">
-                    <span className="text-white font-semibold">{season.season}</span>
-                    <div className="flex items-center gap-3">
-                      <span className="text-white">
-                        {season.rank}
-                        {season.rank === 1 && '🥇'}
-                        {season.rank === 2 && '🥈'}
-                        {season.rank === 3 && '🥉'}
-                        <span className="text-slate-400 text-sm"> of {season.totalTeams}</span>
-                      </span>
-                      <span className="text-slate-400 text-sm">({season.record})</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
       </div>
     </section>
   )

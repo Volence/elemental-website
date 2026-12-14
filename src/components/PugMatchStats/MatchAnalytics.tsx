@@ -1,6 +1,7 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useStats } from '@/components/ScrimShared/useStats'
+import { useState } from 'react'
 import type { RoleMatchup, PlayerLine } from './types'
 import { MatchSummary } from './MatchSummary'
 import { Matchups } from './Matchups'
@@ -44,22 +45,11 @@ export function MatchAnalytics({
   matchups: RoleMatchup[]
   unpaired: PlayerLine[]
 }) {
-  const [overview, setOverview] = useState<OverviewData | null>(null)
+  const { data: overview, error, retry } = useStats<OverviewData>(`/api/scrim-stats?mapId=${mapDataId}`)
   const [activeTab, setActiveTab] = useState<TabLabel>('Scoreboard')
 
-  useEffect(() => {
-    fetch(`/api/scrim-stats?mapId=${mapDataId}`)
-      .then((r) => r.json())
-      .then((d) => {
-        if (!d.error) setOverview(d)
-      })
-      .catch(() => {/* silently fail - overview stays null */})
-  }, [mapDataId])
-
-  // Derive score from the "X - Y" string, mirroring how ScrimMapDetail/index.tsx does it
-  const [s1, s2] = overview
-    ? overview.summary.score.split(' - ').map(Number)
-    : [0, 0]
+  const [s1, s2] = overview?.summary.score.split(' - ').map(Number) ?? []
+  const hasScore = Number.isFinite(s1) && Number.isFinite(s2)
   const team1Won = s1 > s2
   const team2Won = s2 > s1
   const result: 'team1' | 'team2' | 'draw' = team1Won ? 'team1' : team2Won ? 'team2' : 'draw'
@@ -71,14 +61,16 @@ export function MatchAnalytics({
   return (
     <div>
       {/* Summary - shown once overview loads */}
-      {overview ? (
+      {error ? (
+        <div role="alert">{error} <button className="kit-btn" onClick={retry}>Retry</button></div>
+      ) : overview ? (
         <MatchSummary
           lobbyNumber={lobbyNumber}
           mapName={mapName}
           durationSec={overview.summary.matchTime}
-          team1Score={s1}
-          team2Score={s2}
-          result={result}
+          team1Score={hasScore ? s1 : null}
+          team2Score={hasScore ? s2 : null}
+          result={hasScore ? result : null}
           standout={standout}
         />
       ) : (
@@ -101,7 +93,7 @@ export function MatchAnalytics({
       </div>
 
       {/* Scoreboard tab */}
-      {activeTab === 'Scoreboard' && (
+      {activeTab === 'Scoreboard' && !error && (
         overview ? (
           <PlayerStatsTable
             teams={overview.teams}

@@ -1,3 +1,4 @@
+import { teamColor, teamProfileUrl } from './matchCommands'
 import { EmbedBuilder } from 'discord.js'
 import type { Payload } from 'payload'
 
@@ -25,12 +26,11 @@ function getTeamLogoUrl(logo: unknown): string | null {
 export async function buildEnhancedTeamEmbed(team: any, payload: Payload): Promise<EmbedBuilder> {
   const embed = new EmbedBuilder()
     .setTitle(team.name)
-    .setColor((team.brandingPrimary || team.themeColor) ? parseInt((team.brandingPrimary || team.themeColor).replace('#', ''), 16) : getRegionColor(team.region))
+    .setColor(teamColor(team.brandingPrimary || team.themeColor, getRegionColor(team.region)))
 
   // Add URL to team's website page
   if (team.slug) {
-    const baseUrl = process.env.NEXT_PUBLIC_SERVER_URL || 'https://elmt.gg'
-    embed.setURL(`${baseUrl}/teams/${team.slug}`)
+    embed.setURL(teamProfileUrl(team.slug))
   }
 
   // Team logo - ensure absolute URL
@@ -148,7 +148,7 @@ export async function buildEnhancedTeamEmbed(team: any, payload: Payload): Promi
     if (rosterLines.length) {
       embed.addFields({
         name: 'Roster',
-        value: rosterLines.join('\n\n') + '\n\u200B',
+        value: (rosterLines.join('\n\n') + '\n\u200B').slice(0, 1024),
         inline: false,
       })
     }
@@ -163,7 +163,7 @@ export async function buildEnhancedTeamEmbed(team: any, payload: Payload): Promi
     if (subs.length) {
       embed.addFields({
         name: 'Subs',
-        value: subs.join(', ') + '\n\u200B',
+        value: (subs.join(', ') + '\n\u200B').slice(0, 1024),
         inline: false,
       })
     }
@@ -179,10 +179,14 @@ export async function buildEnhancedTeamEmbed(team: any, payload: Payload): Promi
     const names = team.coaches.map((c: any) => getPersonNameFromRelation(c.person)).filter(Boolean)
     if (names.length) staffLines.push(`**Coach**\n${names.join(', ')}`)
   }
+  const captains = (team.captain ?? []).map((row: any) => getPersonNameFromRelation(row.person)).filter(Boolean)
+  if (captains.length) staffLines.push(`**Captain**\n${captains.join(', ')}`)
+  const coCaptain = getPersonNameFromRelation(team.coCaptain)
+  if (coCaptain) staffLines.push(`**Co-captain**\n${coCaptain}`)
   if (staffLines.length) {
     embed.addFields({
       name: 'Staff',
-      value: staffLines.join('\n\n'),
+      value: staffLines.join('\n\n').slice(0, 1024),
       inline: false,
     })
   }
@@ -215,8 +219,7 @@ export async function buildTeamEmbed(team: any): Promise<EmbedBuilder> {
   
   // Add URL to team's website page
   if (team.slug) {
-    const baseUrl = process.env.NEXT_PUBLIC_SERVER_URL || 'https://elmt.gg'
-    embed.setURL(`${baseUrl}/teams/${team.slug}`)
+    embed.setURL(teamProfileUrl(team.slug))
   }
 
   // Team logo as thumbnail

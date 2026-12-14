@@ -1,5 +1,7 @@
 import type { ChatInputCommandInteraction, EmbedBuilder } from 'discord.js'
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js'
+import { withKeyedLock } from '@/utilities/keyedLock'
+import { cleanMatchTitle } from '@/utilities/teamName'
+import { sides } from '../utils/matchCommands'
 import { getPayload } from 'payload'
 import configPromise from '@payload-config'
 import { ON_BROADCAST_SCHEDULE } from '@/utilities/productionCoverage'
@@ -27,7 +29,7 @@ function formatDiscordTimestamp(date: Date, style: 'd' | 'D' | 't' | 'T' | 'f' |
 
 // Format date range for display
 function formatDateRange(start: Date, end?: Date): string {
-  if (!end) {
+  if (!end || start.getTime() === end.getTime()) {
     return formatDiscordTimestamp(start, 'f')
   }
   
@@ -50,78 +52,81 @@ function formatLinks(links: Array<{ label: string | null; url: string | null }> 
     .join(' • ')
 }
 
-interface CalendarEvent {
-  id: number
-  title: string
-  eventType: 'faceit' | 'owcs' | 'community' | 'internal'
-  internalEventType?: 'seminar' | 'pugs' | 'internal-tournament' | 'other' | null
-  region?: 'NA' | 'EU' | 'EMEA' | 'SA' | 'OCE' | 'SEA' | 'APAC' | 'China' | 'global' | null
-  dateStart: string
-  dateEnd?: string | null
-  links?: Array<{ label: string | null; url: string | null; id?: string | null }> | null
-  publishToDiscord?: boolean | null
+function fitEvents(entries: string[], budget: number) {
+  const text = entries.join('').trim()
+  if (text.length <= budget) return text
+  const site = (process.env.NEXT_PUBLIC_SERVER_URL || 'https://elmt.gg').replace(/\/$/, '')
+  const more = `[View the full calendar](${site}/calendar)`
+  let result = ''
+  for (const entry of entries) {
+    if (result.length + entry.length + more.length + 1 > budget) break
+    result += entry
+  }
+  return result + (result ? '\n' : '') + more
+}
+
+async function calendarData() {
+  const payload = await getPayload({ config: configPromise })
+  const now = new Date()
+  const sixtyDaysFromNow = new Date(now.getTime() + 60 * 24 * 60 * 60 * 1000)
+
+  // Fetch global calendar events
+  const events = await payload.find({
+    collection: 'global-calendar-events',
+    where: {
+      and: [
+        { publishToDiscord: { equals: true } },
+        {
+          or: [
+            { dateStart: { greater_than_equal: now.toISOString() } },
+            { dateEnd: { greater_than_equal: now.toISOString() } },
+          ],
+        },
+        { dateStart: { less_than: sixtyDaysFromNow.toISOString() } },
+      ],
+    },
+    sort: 'dateStart',
+    pagination: false,
+    depth: 0,
+  })
+
+  // Fetch broadcast matches (those marked for schedule, like on the website)
+  const matches = await payload.find({
+    collection: 'matches',
+    where: {
+      and: [
+        { date: { greater_than_equal: now.toISOString() } },
+        { date: { less_than: sixtyDaysFromNow.toISOString() } },
+        ...ON_BROADCAST_SCHEDULE,
+      ],
+    },
+    sort: 'date',
+    pagination: false,
+    depth: 1,
+  })
+
+  // Convert matches to calendar event format
+  const matchEvents = matches.docs.map((match: any) => ({
+    id: match.id,
+    title: cleanMatchTitle(match.title || `${sides(match).leftName} vs ${sides(match).rightName}`),
+    eventType: 'match' as const,
+    dateStart: match.date,
+    dateEnd: match.date,
+    region: match.region || 'NA',
+    league: match.league || 'FACEIT',
+    streamUrl: match.stream?.url,
+  }))
+
+  return { events, matchEvents }
 }
 
 export async function handleCalendar(interaction: ChatInputCommandInteraction): Promise<void> {
   await interaction.deferReply()
   
   try {
-    const payload = await getPayload({ config: configPromise })
-    
-    // Get the type filter option (default: 'all')
     const filterType = interaction.options.getString('type') || 'all'
-    
-    // Fetch upcoming events (next 60 days, publishToDiscord enabled)
-    const now = new Date()
-    const sixtyDaysFromNow = new Date(now.getTime() + 60 * 24 * 60 * 60 * 1000)
-    
-    // Fetch global calendar events
-    const events = await payload.find({
-      collection: 'global-calendar-events',
-      where: {
-        and: [
-          { publishToDiscord: { equals: true } },
-          {
-            or: [
-              { dateStart: { greater_than_equal: now.toISOString() } },
-              { dateEnd: { greater_than_equal: now.toISOString() } },
-            ],
-          },
-          { dateStart: { less_than: sixtyDaysFromNow.toISOString() } },
-        ],
-      },
-      sort: 'dateStart',
-      limit: 50,
-    })
-    
-    // Fetch broadcast matches (those marked for schedule, like on the website)
-    const matches = await payload.find({
-      collection: 'matches',
-      where: {
-        and: [
-          { date: { greater_than_equal: now.toISOString() } },
-          { date: { less_than: sixtyDaysFromNow.toISOString() } },
-          ...ON_BROADCAST_SCHEDULE,
-          { status: { not_equals: 'complete' } },
-        ],
-      },
-      sort: 'date',
-      limit: 20,
-      depth: 1,
-    })
-    
-    // Convert matches to calendar event format
-    const matchEvents = matches.docs.map((match: any) => ({
-      id: match.id,
-      title: match.title || `${(match.team as any)?.name || 'TBD'} vs ${match.opponent || 'TBD'}`,
-      eventType: 'match' as const,
-      dateStart: match.date,
-      dateEnd: match.date,
-      region: match.region || 'NA',
-      league: match.league || 'FACEIT',
-      streamUrl: match.stream?.url,
-    }))
-    
+    const { events, matchEvents } = await calendarData()
+
     // Categorize and filter events based on the selected type
     let filteredEvents: any[] = []
     
@@ -178,9 +183,9 @@ export async function handleCalendar(interaction: ChatInputCommandInteraction): 
     }
     
     // Build embed content
-    let description = ''
-    
+    const entries: string[] = []
     for (const event of filteredEvents) {
+      let description = ''
       // Check if this is a match or a calendar event
       const isMatch = event.eventType === 'match'
       
@@ -222,14 +227,14 @@ export async function handleCalendar(interaction: ChatInputCommandInteraction): 
       if (linksStr) {
         description += `   🔗 ${linksStr}\n`
       }
-      description += '\n'
+      entries.push(description + '\n')
     }
     
     // Create embed
     const { EmbedBuilder } = await import('discord.js')
     const embed = new EmbedBuilder()
       .setTitle(`📅 ${filterName}`)
-      .setDescription(description.trim())
+      .setDescription(fitEvents(entries, 4096))
       .setColor(0x5865F2) // Discord blurple
       .setFooter({ 
         text: `Last updated: ${new Date().toLocaleString('en-US', { 
@@ -282,6 +287,10 @@ const CALENDAR_CATEGORIES = {
  * Creates separate color-coded embeds for each category
  */
 export async function updateCalendarChannel(): Promise<void> {
+  return withKeyedLock('discord-calendar-channel', writeCalendarChannel)
+}
+
+async function writeCalendarChannel(): Promise<void> {
   const channelId = process.env.DISCORD_CALENDAR_CHANNEL_ID || '1463686479850242171'
   
   
@@ -299,59 +308,8 @@ export async function updateCalendarChannel(): Promise<void> {
       return
     }
     
-    const payload = await getPayload({ config: configPromise })
-    
-    // Fetch upcoming events (60 days ahead)
-    const now = new Date()
-    const sixtyDaysFromNow = new Date(now.getTime() + 60 * 24 * 60 * 60 * 1000)
-    
-    // Fetch global calendar events
-    const events = await payload.find({
-      collection: 'global-calendar-events',
-      where: {
-        and: [
-          { publishToDiscord: { equals: true } },
-          {
-            or: [
-              { dateStart: { greater_than_equal: now.toISOString() } },
-              { dateEnd: { greater_than_equal: now.toISOString() } },
-            ],
-          },
-          { dateStart: { less_than: sixtyDaysFromNow.toISOString() } },
-        ],
-      },
-      sort: 'dateStart',
-      limit: 50,
-    })
-    
-    // Fetch broadcast matches
-    const matches = await payload.find({
-      collection: 'matches',
-      where: {
-        and: [
-          { date: { greater_than_equal: now.toISOString() } },
-          { date: { less_than: sixtyDaysFromNow.toISOString() } },
-          ...ON_BROADCAST_SCHEDULE,
-          { status: { not_equals: 'complete' } },
-        ],
-      },
-      sort: 'date',
-      limit: 20,
-      depth: 1,
-    })
-    
-    // Convert matches to calendar event format
-    const matchEvents = matches.docs.map((match: any) => ({
-      id: match.id,
-      title: match.title || `${(match.team as any)?.name || 'TBD'} vs ${match.opponent || 'TBD'}`,
-      eventType: 'match' as const,
-      dateStart: match.date,
-      dateEnd: match.date,
-      region: match.region || 'NA',
-      league: match.league || 'FACEIT',
-      streamUrl: match.stream?.url,
-    }))
-    
+    const { events, matchEvents } = await calendarData()
+
     // Categorize events
     const categorizedEvents: Record<string, any[]> = {
       competitive: [],
@@ -392,15 +350,15 @@ export async function updateCalendarChannel(): Promise<void> {
     // Build embeds for each category
     const embeds: import('discord.js').EmbedBuilder[] = []
     
-    for (const [categoryKey, category] of Object.entries(CALENDAR_CATEGORIES)) {
+    const groups = Object.entries(CALENDAR_CATEGORIES).filter(([key]) => categorizedEvents[key].length)
+    // Leave room for the category names and footer in Discord's combined embed limit.
+    let remaining = 5650
+    for (const [categoryKey, category] of groups) {
       const categoryEvents = categorizedEvents[categoryKey]
       
-      // Skip empty categories
-      if (categoryEvents.length === 0) continue
-      
-      let description = ''
-      
+      const entries: string[] = []
       for (const event of categoryEvents) {
+        let description = ''
         const isMatch = event.eventType === 'match'
         
         // Region badge
@@ -430,9 +388,11 @@ export async function updateCalendarChannel(): Promise<void> {
         if (linksStr) {
           description += ` • 🔗 ${linksStr}`
         }
-        description += '\n'
+        entries.push(description + '\n')
       }
       
+      const description = fitEvents(entries, Math.min(4096, Math.floor(remaining / (groups.length - embeds.length))))
+      remaining -= description.length
       const embed = new EmbedBuilder()
         .setTitle(category.title)
         .setDescription(description.trim())
@@ -473,16 +433,19 @@ export async function updateCalendarChannel(): Promise<void> {
     }
     
     // Find existing bot message or create new one
-    const messages = await textChannel.messages.fetch({ limit: 20 })
+    const calendarTitles = new Set(['📅 Upcoming Events', ...Object.values(CALENDAR_CATEGORIES).map(c => c.title)])
+    const messages = await textChannel.messages.fetch({ limit: 100 })
     const existingMessage = messages.find(
-      m => m.author.id === client.user?.id && m.embeds.length > 0
+      m => m.author.id === client.user?.id && !m.interactionMetadata &&
+        m.embeds.length > 0 && m.embeds.every(e => calendarTitles.has(e.title ?? '')) &&
+        m.embeds.at(-1)?.footer?.text.startsWith('Last updated:')
     )
     
     // Edit existing message or post new one (Discord allows up to 10 embeds per message)
     if (existingMessage) {
       await existingMessage.edit({ embeds })
     } else {
-      const newMsg = await textChannel.send({ embeds })
+      await textChannel.send({ embeds })
     }
     
   } catch (error) {

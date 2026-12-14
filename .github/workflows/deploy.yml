@@ -30,6 +30,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Test deployment handoff and rollback
+        run: node --test tests/release/container.test.mjs
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -50,6 +53,7 @@ jobs:
             type=sha,prefix=
 
       - name: Build and push Docker image
+        id: image
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -60,147 +64,15 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Deploy to Production Server
+      - name: Deploy and verify the built image
         uses: appleboy/ssh-action@v1.2.2
+        env:
+          GHCR_USER: ${{ github.repository_owner }}
+          GHCR_PAT: ${{ secrets.GHCR_PAT }}
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.image.outputs.digest }}
         with:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
-          script: |
-            cd /home/ubuntu/elemental-website
-
-            # Idempotent cleanup of any "-new" container orphaned by a previously aborted
-            # deploy (e.g. the runner/SSH connection dropped mid-script, before the
-            # in-script failure path below got a chance to remove it) - otherwise the
-            # `docker run --name elemental-website-payload-new` step fails on a name clash.
-            docker rm -f elemental-website-payload-new 2>/dev/null || true
-
-            # Log in to GitHub Container Registry (using PAT)
-            echo "${{ secrets.GHCR_PAT }}" | docker login ghcr.io -u ${{ github.repository_owner }} --password-stdin
-
-            # Pull the latest image first (fail fast if image doesn't exist)
-            echo "📦 Pulling latest image..."
-            if ! docker pull ghcr.io/volence/elemental-website:latest; then
-              echo "❌ Failed to pull image, aborting deploy"
-              exit 1
-            fi
-
-            # Get postgres password from env file
-            POSTGRES_PASS=$(grep POSTGRES_PASSWORD .env | cut -d= -f2)
-
-            # Graceful bot handoff: tell the OLD container (still on port 3000 at this point)
-            # to disconnect its Discord bot from the gateway BEFORE the new container boots
-            # its own bot ~3s after start. Without this, both bots are connected during the
-            # ~15s+ health-check window and every gateway event gets logged twice. Tolerates
-            # failure - the old image may predate this route, or the container may already
-            # be down - the deploy must never block on it (no downtime requirement). This
-            # deliberately accepts a ~35-50s window with NO bot connected (old shut down,
-            # new not up yet) in exchange for never having two bots connected at once.
-            # Recovery note: if a deploy aborts after this shutdown, the surviving old
-            # container's bot stays down (slash commands can be revived via POST
-            # /api/discord/init as an admin, but logging/rosters are not re-initialized);
-            # `docker restart elemental-website-payload-1` is the full recovery.
-            PAYLOAD_SECRET=$(grep '^PAYLOAD_SECRET=' .env | cut -d= -f2-)
-            SHUTDOWN_CODE=$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
-              -H "Authorization: Bearer ${PAYLOAD_SECRET}" --max-time 10 \
-              http://localhost:3000/api/discord/shutdown || true)
-            echo "Old bot shutdown -> HTTP ${SHUTDOWN_CODE} (200=ok, 404=old image predates route, 401=secret extraction broken, 000=unreachable)"
-
-            # Start new container with a temporary name first
-            echo "🚀 Starting new container..."
-            docker run -d \
-              --name elemental-website-payload-new \
-              --restart unless-stopped \
-              -p 127.0.0.1:3001:3000 \
-              --env-file .env \
-              -e DATABASE_URI="postgresql://payload:${POSTGRES_PASS}@elemental-website-postgres-1:5432/payload" \
-              -e NODE_ENV=production \
-              --network elemental-website_default \
-              -v elemental-website_media:/app/public/media \
-              -v elemental-website_graphics_assets:/app/public/graphics-assets \
-              ghcr.io/volence/elemental-website:latest
-            
-            # Wait for new container to be healthy
-            echo "⏳ Waiting for new container to start..."
-            sleep 15
-            
-            # Check if new container is running and healthy
-            if curl -s -f http://localhost:3001/api/health > /dev/null 2>&1; then
-              echo "✅ New container is healthy, switching over..."
-              
-              # Stop old container
-              docker stop elemental-website-payload-1 2>/dev/null || true
-              docker rm elemental-website-payload-1 2>/dev/null || true
-              
-              # Stop new container, reconfigure port, rename
-              docker stop elemental-website-payload-new
-              docker rm elemental-website-payload-new
-              
-              # Start final container with correct name and port
-              docker run -d \
-                --name elemental-website-payload-1 \
-                --restart unless-stopped \
-                -p 127.0.0.1:3000:3000 \
-                --env-file .env \
-                -e DATABASE_URI="postgresql://payload:${POSTGRES_PASS}@elemental-website-postgres-1:5432/payload" \
-                -e NODE_ENV=production \
-                --network elemental-website_default \
-                -v elemental-website_media:/app/public/media \
-                -v elemental-website_graphics_assets:/app/public/graphics-assets \
-                ghcr.io/volence/elemental-website:latest
-              
-              echo "✅ Deployment complete!"
-            else
-              echo "❌ New container failed health check, rolling back..."
-              docker logs elemental-website-payload-new --tail=30 2>&1 || true
-              docker stop elemental-website-payload-new 2>/dev/null || true
-              docker rm elemental-website-payload-new 2>/dev/null || true
-              echo "Old container preserved, deploy failed"
-              exit 1
-            fi
-            
-            # Clean up old images
-            docker image prune -f
-            docker rmi elemental-website-payload 2>/dev/null || true
-
-      - name: Verify Deployment
-        uses: appleboy/ssh-action@v1.2.2
-        with:
-          host: ${{ secrets.SERVER_HOST }}
-          username: ${{ secrets.SERVER_USER }}
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
-          script: |
-            echo "🔍 Verifying deployment..."
-            sleep 10
-            
-            # Check if container is running
-            if docker ps | grep -q "elemental-website-payload-1"; then
-              echo "✅ Container is running"
-            else
-              echo "❌ Container is not running!"
-              docker logs elemental-website-payload-1 --tail=30 2>&1 || true
-              exit 1
-            fi
-            
-            # Check if app responds to health check
-            for i in {1..6}; do
-              if curl -s -f http://localhost:3000/api/health > /dev/null 2>&1; then
-                echo "✅ Health check passed!"
-                # Wake Payload + the Discord bot NOW. /api/health never calls getPayload,
-                # so without this the bot (and slash commands) stays dark until the first
-                # organic Payload-backed request ("unknown command" reports after deploys).
-                if curl -s -f -m 120 http://localhost:3000/api/health/ready > /dev/null 2>&1; then
-                  echo "✅ Payload + Discord bot booted"
-                else
-                  echo "⚠️ Readiness wake-up failed (bot will boot on first organic request)"
-                fi
-                docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}' | head -5
-                exit 0
-              fi
-              echo "Waiting for health check... ($i/6)"
-              sleep 5
-            done
-            
-            echo "⚠️ Health check timed out"
-            docker logs elemental-website-payload-1 --tail=30 2>&1 || true
-            exit 1
+          envs: GHCR_USER,GHCR_PAT,IMAGE_REF
+          script_path: scripts/release-container.sh

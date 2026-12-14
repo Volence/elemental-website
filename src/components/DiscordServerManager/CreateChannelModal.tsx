@@ -7,7 +7,7 @@ import { MessageSquare, Volume2 } from 'lucide-react'
 interface CreateChannelModalProps {
   isOpen: boolean
   onClose: () => void
-  onConfirm: (name: string, type: number) => void
+  onConfirm: (name: string, type: number) => Promise<void>
   categoryName?: string
 }
 
@@ -17,27 +17,33 @@ export const CreateChannelModal: React.FC<CreateChannelModalProps> = ({
   onConfirm,
   categoryName
 }) => {
+  const [error, setError] = useState('')
   const [channelName, setChannelName] = useState('')
   const [channelType, setChannelType] = useState(0) // 0 = text, 2 = voice, 15 = forum
   const [isCreating, setIsCreating] = useState(false)
 
   const handleConfirm = async () => {
-    if (!channelName.trim()) {
+    if (isCreating || !channelName.trim()) {
       return
     }
 
+    setError('')
     setIsCreating(true)
     try {
       await onConfirm(channelName.trim(), channelType)
       setChannelName('')
       setChannelType(0)
       onClose()
+    } catch (err) {
+      setError((err as Error).message)
     } finally {
       setIsCreating(false)
     }
   }
 
   const handleClose = () => {
+    if (isCreating) return
+    setError('')
     setChannelName('')
     setChannelType(0)
     onClose()
@@ -69,9 +75,12 @@ export const CreateChannelModal: React.FC<CreateChannelModalProps> = ({
       }
     >
       <div className="create-channel-content">
+        {error && <p role="alert">{error}</p>}
         <div className="form-field">
-          <label>Channel Name *</label>
+          <label htmlFor="discord-channel-name">Channel Name *</label>
           <input
+            id="discord-channel-name"
+            maxLength={100}
             type="text"
             className="text-input"
             placeholder="e.g., general, announcements"
@@ -86,7 +95,7 @@ export const CreateChannelModal: React.FC<CreateChannelModalProps> = ({
             disabled={isCreating}
           />
           <p className="help-text">
-            Use lowercase letters, numbers, and hyphens only
+            Channels inherit the category permissions.
           </p>
         </div>
 

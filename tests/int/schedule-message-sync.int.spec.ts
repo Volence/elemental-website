@@ -25,7 +25,7 @@ function fakeChannel(initial: string[]) {
     messages: {
       fetch: async (id: string) => {
         const entry = history.find((m) => m.id === id)
-        if (!entry) throw new Error('Unknown Message')
+        if (!entry) throw Object.assign(new Error('Unknown Message'), { code: 10008 })
         return toMessage(entry)
       },
     },
@@ -74,4 +74,45 @@ describe('syncScheduleMessages with replace', () => {
     expect(ids).toEqual(['100'])
     expect(history.map((m) => m.content)).toEqual(['chat', 'new A'])
   })
+})
+
+it('keeps the current post when Discord cannot confirm whether it exists', async () => {
+  const { channel, history } = fakeChannel(['original'])
+  channel.messages.fetch = vi.fn().mockRejectedValue(new Error('Timed out'))
+  await expect(syncScheduleMessages(channel, ['1'], ['replacement'])).rejects.toThrow('Timed out')
+  expect(history.map(m => m.content)).toEqual(['original'])
+})
+
+it('removes a partial replacement and keeps the old post when the second send fails', async () => {
+  const { channel, history } = fakeChannel(['original'])
+  const send = channel.send
+  channel.send = vi.fn().mockImplementationOnce(send).mockRejectedValueOnce(new Error('Send failed'))
+  await expect(syncScheduleMessages(channel, ['1'], ['first', 'second'])).rejects.toThrow('Send failed')
+  expect(history.map(m => m.content)).toEqual(['original'])
+})
+
+it('rejects stale sends and reminds the selected block even when labels match', async () => {
+  const { getPayload } = await import('payload')
+  const { ensureDiscordClient } = await import('@/discord/bot')
+  const { postScrimReminder } = await import('@/discord/handlers/post-scrim-reminder')
+  const { publishScheduleToDiscord } = await import('@/discord/handlers/publish-schedule')
+  const send = vi.fn()
+  vi.mocked(ensureDiscordClient).mockResolvedValue({ channels: { fetch: async () => ({ send }) } } as any)
+  vi.mocked(getPayload).mockResolvedValue({
+    findByID: async () => ({
+      team: { discordThreads: { calendarThreadId: 'calendar', scheduleThreadId: 'schedule' } },
+      schedule: {
+        lastUpdated: 'v2',
+        days: [{ date: 'Monday', enabled: true, blocks: ['First', 'Second'].map(id => ({
+          id, time: '8 PM', activity: 'scrim', slots: [], scrim: { opponent: id },
+        })) }],
+      },
+    }),
+  } as any)
+  expect((await publishScheduleToDiscord(1, 'v1')).success).toBe(false)
+  expect((await postScrimReminder(1, 'Monday', '8 PM', 'v1', 'Second')).success).toBe(false)
+  expect((await postScrimReminder(1, 'Monday', '8 PM', 'v2')).success).toBe(false)
+  expect(send).not.toHaveBeenCalled()
+  expect((await postScrimReminder(1, 'Monday', '8 PM', 'v2', 'Second')).success).toBe(true)
+  expect(send.mock.calls[0][0].embeds[0].data.description).toContain('Second')
 })

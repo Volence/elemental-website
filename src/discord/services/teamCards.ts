@@ -1,429 +1,148 @@
-import type { EmbedBuilder, TextChannel } from 'discord.js'
-import { divisionFromRating, divisionRank } from '@/utilities/divisions'
-import { ensureDiscordClient } from '../bot'
-import { buildEnhancedTeamEmbed, buildStaffEmbed } from '../utils/embeds'
-import { getPayload } from 'payload'
+import { PermissionFlagsBits, type EmbedBuilder, type Message, type TextChannel } from 'discord.js'
+import { getPayload, type Payload } from 'payload'
 import configPromise from '@payload-config'
-import type { Team } from '@/payload-types'
+import { ensureDiscordClient } from '../bot'
+import { buildEnhancedTeamEmbed, buildStaffEmbed, getStaffRoleIcon } from '../utils/embeds'
 import { ORG_ROLE_GROUP_LABELS } from '@/access/titles'
 import { findPeopleWithTitles, groupPeopleByTitle } from '@/utilities/staffFromTitles'
-
-let isRefreshing = false
-const REFRESH_TIMEOUT_MS = 5 * 60 * 1000
+import { withKeyedLock } from '@/utilities/keyedLock'
+import { sortTeams } from '@/utilities/sortTeams'
 
 export interface TeamCardOptions {
   teamId: string | number
   forceRepost?: boolean
-  fallbackMessageId?: string | null
+}
+
+const staffTitles = new Set([...Object.values(ORG_ROLE_GROUP_LABELS), 'Caster', 'Production']
+  .map(label => `${getStaffRoleIcon(label)} ${label}`))
+
+/** Only the bot's directory embeds are slots. Leave notes and other channel content alone. */
+async function cardMessages(channel: TextChannel, botId: string): Promise<Message[]> {
+  if (!channel.permissionsFor(botId)?.has(PermissionFlagsBits.ReadMessageHistory)) {
+    throw new Error('Cannot check the existing server-info cards without Read Message History')
+  }
+  const cards: Message[] = []
+  let before: string | undefined
+  while (true) {
+    const page = await channel.messages.fetch({ limit: 100, before })
+    for (const message of page.values()) {
+      if (message.author.id !== botId || message.interactionMetadata || message.content || message.embeds.length !== 1) continue
+      const [embed] = message.embeds
+      const team = embed.footer?.text === 'Last updated' && embed.url?.includes('/teams/')
+      const staff = staffTitles.has(embed.title ?? '') && /^\d+ members?$/.test(embed.footer?.text ?? '')
+      if (team || staff) cards.push(message)
+    }
+    if (page.size < 100) break
+    before = page.lastKey()
+  }
+  // Discord returns newest first. Snowflakes exceed Number's safe integer range.
+  return cards.sort((a, b) => BigInt(a.id) < BigInt(b.id) ? -1 : 1)
+}
+
+async function staffCards(payload: Payload): Promise<EmbedBuilder[]> {
+  const groups = groupPeopleByTitle(await findPeopleWithTitles(payload, 0))
+  const cards: EmbedBuilder[] = []
+  const crew = new Map<number, (typeof groups)[number]['members'][number]>()
+  for (const g of groups) {
+    if (g.group === 'organization' || g.group === 'department' || g.title === 'caster') {
+      cards.push(buildStaffEmbed(ORG_ROLE_GROUP_LABELS[g.title] || g.label, g.members))
+    } else if (g.group === 'production') {
+      for (const member of g.members) {
+        if (!crew.has(member.person.id) || member.isLead) crew.set(member.person.id, member)
+      }
+    }
+  }
+  if (crew.size) {
+    const members = [...crew.values()].sort((a, b) => Number(b.isLead) - Number(a.isLead))
+    cards.push(buildStaffEmbed('Production', members))
+  }
+  return cards
 }
 
 /**
- * Post or update a team card in the Discord cards channel
+ * Discord can't move a message. Reuse the existing messages in chronological order, editing
+ * displaced cards and saving their new IDs. Re-read the channel inside the shared lock so a
+ * FACEIT sync and a team save can't both replace the same missing card.
  */
-export async function postOrUpdateTeamCard(options: TeamCardOptions): Promise<string | null> {
-  const { teamId, forceRepost = false } = options
-
-  try {
-    const client = await ensureDiscordClient()
-    if (!client) {
-      return null
-    }
-
-    const channelId = process.env.DISCORD_CARDS_CHANNEL
-    if (!channelId) {
-      return null
-    }
-
-    // Fetch team data from database
-    const payload = await getPayload({ config: configPromise })
-    const team = await payload.findByID({
-      collection: 'teams',
-      id: teamId,
-      depth: 2,
-    })
-    if (!team) {
-      return null
-    }
-
-    // Skip inactive teams - delete existing card if present
-    if (!team.active) {
-      const existingMessageId = team.discordCardMessageId || options.fallbackMessageId || null
-      if (existingMessageId) {
-        try {
-          const channel = (await client.channels.fetch(channelId)) as TextChannel
-          const message = await channel.messages.fetch(existingMessageId)
-          await message.delete()
-          await saveTeamMessageId(teamId, null as any, payload)
-        } catch (_) { /* message may already be deleted */ }
-      }
-      return null
-    }
-
-    // Get the Discord channel
-    const channel = (await client.channels.fetch(channelId)) as TextChannel
-    if (!channel || !channel.isTextBased()) {
-      return null
-    }
-
-    // Build the team embed
-    const embed = await buildEnhancedTeamEmbed(team, payload)
-
-    // Check if team already has a card posted
-    // Use fallbackMessageId if the DB value was cleared (e.g., readOnly field stripped during admin save)
-    const existingMessageId = team.discordCardMessageId || options.fallbackMessageId || null
-    if (!team.discordCardMessageId && options.fallbackMessageId) {
-      console.warn(`[TeamCards] Using fallback message ID for ${team.name} (DB value was null, fallback: ${options.fallbackMessageId})`)
-    }
-
-    if (existingMessageId && !forceRepost) {
-      // Try to edit existing message
-      try {
-        const message = await channel.messages.fetch(existingMessageId)
-        await message.edit({ embeds: [embed] })
-        return existingMessageId
-      } catch (error: any) {
-        // Check if this is a "message not found" error (10008) or "unknown message" (10014)
-        const isMessageNotFound = error.code === 10008 || error.code === 10014 || 
-          error.message?.includes('Unknown Message') || 
-          error.message?.includes('not found')
-        
-        if (isMessageNotFound) {
-          // Clear the stale message ID from the database
-          await payload.update({
-            collection: 'teams',
-            id: teamId,
-            data: { discordCardMessageId: null },
-            context: { skipDiscordUpdate: true },
-          })
-        } else {
-          // Other error (permissions, rate limit, etc.) - don't repost, just log and return
-          console.error(`[TeamCards] ❌ Failed to edit message ${existingMessageId} for ${team.name}:`, error.message || error)
-          // Return the existing ID even though edit failed - prevents duplicate posts
-          return existingMessageId
-        }
-      }
-    }
-
-    // Post new message (either no existing ID, forceRepost=true, or old message was deleted)
-    const message = await channel.send({ embeds: [embed] })
-
-    // Save message ID to database
-    await saveTeamMessageId(teamId, message.id, payload)
-
-    return message.id
-  } catch (error) {
-    console.error('[TeamCards] Error posting/updating team card:', error)
-    return null
-  }
-}
-
-/**
- * Refresh all team cards in order: Staff first, then teams by Division/SR
- */
-export async function refreshAllTeamCards(): Promise<void> {
-  if (isRefreshing) {
-    console.warn('[TeamCards] Refresh already in progress, skipping')
-    return
-  }
-  isRefreshing = true
-  try {
-    await Promise.race([
-      _refreshAllTeamCards(),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('Team cards refresh timed out')), REFRESH_TIMEOUT_MS),
-      ),
-    ])
-  } catch (error) {
-    console.error('[TeamCards] Refresh failed:', (error as Error).message)
-  } finally {
-    isRefreshing = false
-  }
-}
-
-async function _refreshAllTeamCards(): Promise<void> {
-  const client = await ensureDiscordClient()
-  if (!client) {
-    console.warn('[TeamCards] No Discord client available, skipping refresh')
-    return
-  }
-
+async function syncCards(options?: Partial<TeamCardOptions>, rebuild = false) {
   const channelId = process.env.DISCORD_CARDS_CHANNEL
-  if (!channelId) {
-    console.warn('[TeamCards] DISCORD_CARDS_CHANNEL not set, skipping refresh')
-    return
-  }
-
+  if (!channelId) throw new Error('DISCORD_CARDS_CHANNEL not set')
+  const client = await ensureDiscordClient()
+  if (!client?.user) throw new Error('Discord bot is not connected')
   const channel = (await client.channels.fetch(channelId)) as TextChannel
-  if (!channel || !channel.isTextBased()) {
-    console.warn('[TeamCards] Could not fetch cards channel, skipping refresh')
-    return
-  }
+  if (!channel?.isTextBased()) throw new Error('Cannot access the cards channel')
 
   const payload = await getPayload({ config: configPromise })
-
-  await clearAllChannelMessages(channel)
-  await postStaffCards(channel, payload)
-
-  const teams = await fetchAllTeamsSorted(payload)
-
-  for (const team of teams) {
-    const embed = await buildEnhancedTeamEmbed(team, payload)
-    const message = await channel.send({ embeds: [embed] })
-    await saveTeamMessageId(team.id, message.id, payload)
-
-    await new Promise((resolve) => setTimeout(resolve, 500))
-  }
-}
-
-/**
- * Clear all messages from the channel
- */
-async function clearAllChannelMessages(channel: TextChannel): Promise<void> {
-  try {
-    
-    let deleted = 0
-    let fetched = 0
-    let iterations = 0
-    const twoWeeksAgo = Date.now() - (14 * 24 * 60 * 60 * 1000)
-    
-    // Fetch and delete messages in batches
-    while (iterations < 50) { // Safety limit
-      iterations++
-      const messages = await channel.messages.fetch({ limit: 100 })
-      
-      if (messages.size === 0) break
-      
-      fetched += messages.size
-      
-      // Separate messages by age (Discord bulk delete only works for messages < 14 days)
-      const recentMessages = messages.filter(m => m.createdTimestamp > twoWeeksAgo)
-      const oldMessages = messages.filter(m => m.createdTimestamp <= twoWeeksAgo)
-      
-      // Bulk delete recent messages (faster)
-      if (recentMessages.size > 0) {
-        try {
-          const bulkDeleted = await channel.bulkDelete(recentMessages, true)
-          deleted += bulkDeleted.size
-        } catch (error: any) {
-          // Fallback: delete individually
-          for (const message of recentMessages.values()) {
-            try {
-              await message.delete()
-              deleted++
-              await new Promise((resolve) => setTimeout(resolve, 100))
-            } catch (err: any) {
-            }
-          }
-        }
-      }
-      
-      // Delete old messages one by one
-      if (oldMessages.size > 0) {
-        for (const message of oldMessages.values()) {
-          try {
-            await message.delete()
-            deleted++
-          } catch (error: any) {
-          }
-          // Delay to avoid rate limits (slower for old messages)
-          await new Promise((resolve) => setTimeout(resolve, 150))
-        }
-      }
-      
-      if (messages.size < 100) break
-    }
-    
-  } catch (error) {
-    console.error('Error clearing channel messages:', error)
-  }
-}
-
-/**
- * Delete all team card messages from the channel
- */
-async function deleteAllTeamCardMessages(channel: TextChannel, payload: any): Promise<void> {
-  try {
-    // Fetch all teams with message IDs
-    const teams = await payload.find({
-      collection: 'teams',
-      where: {
-        discordCardMessageId: {
-          exists: true,
-        },
-      },
-      limit: 1000,
-    })
-
-    // Delete each message
-    for (const team of teams.docs) {
-      if (team.discordCardMessageId) {
-        try {
-          const message = await channel.messages.fetch(team.discordCardMessageId)
-          await message.delete()
-        } catch (error) {
-          // Message might already be deleted, that's ok
-        }
-      }
-    }
-
-  } catch (error) {
-    console.error('Error deleting team card messages:', error)
-  }
-}
-
-/**
- * Post staff department cards. Reads titles on People (the retired organization-staff /
- * production collections are no longer consulted).
- */
-async function postStaffCards(channel: TextChannel, payload: any): Promise<void> {
-  try {
-    const people = await findPeopleWithTitles(payload, 1)
-    const groups = groupPeopleByTitle(people)
-
-    // One card per organization/department title group, in TITLES order.
-    for (const g of groups) {
-      if (g.group !== 'organization' && g.group !== 'department') continue
-      const embed = buildStaffEmbed(ORG_ROLE_GROUP_LABELS[g.title] || g.label, g.members)
-      await channel.send({ embeds: [embed] })
-
-      // Small delay to avoid rate limiting
-      await new Promise((resolve) => setTimeout(resolve, 300))
-    }
-
-    // Production: Caster gets its own card; Observer + Producer merge into one "Production"
-    // card, deduped by person (someone can hold both titles).
-    const casterGroup = groups.find((g) => g.title === 'caster')
-    if (casterGroup && casterGroup.members.length > 0) {
-      const embed = buildStaffEmbed('Caster', casterGroup.members)
-      await channel.send({ embeds: [embed] })
-      await new Promise((resolve) => setTimeout(resolve, 300))
-    }
-
-    const productionMembers = new Map<number, (typeof groups)[number]['members'][number]>()
-    for (const g of groups) {
-      if (g.title !== 'observer' && g.title !== 'producer') continue
-      for (const m of g.members) {
-        const existing = productionMembers.get(m.person.id)
-        // Keep the lead flag if either title carries it.
-        if (!existing || (m.isLead && !existing.isLead)) productionMembers.set(m.person.id, m)
-      }
-    }
-    if (productionMembers.size > 0) {
-      const merged = [...productionMembers.values()].sort((a, b) => Number(b.isLead) - Number(a.isLead))
-      const embed = buildStaffEmbed('Production', merged)
-      await channel.send({ embeds: [embed] })
-      await new Promise((resolve) => setTimeout(resolve, 300))
-    }
-  } catch (error) {
-    console.error('Error posting staff cards:', error)
-  }
-}
-
-/**
- * Fetch all teams sorted by Division (Masters > Expert > Advanced > Open), then by SR within division
- */
-async function fetchAllTeamsSorted(payload: any): Promise<any[]> {
-  try {
-    const result = await payload.find({
-      collection: 'teams',
-      where: {
-        active: { equals: true },
-      },
-      limit: 1000,
-      depth: 2,
-    })
-
-    // Define region order (NA > EMEA > SA)
-    const regionOrder = {
-      'NA': 1,
-      'EMEA': 2,
-      'SA': 3,
-      'OCE': 4,
-      'SEA': 5,
-      'APAC': 6,
-      'China': 7,
-    }
-
-
-    // Sort teams by: 1) Region, 2) Division, 3) SR
-    const sorted = result.docs.sort((a: any, b: any) => {
-      // First sort by region
-      const aRegion = a.region || 'NA'
-      const bRegion = b.region || 'NA'
-      const aRegionOrder = regionOrder[aRegion as keyof typeof regionOrder] || 999
-      const bRegionOrder = regionOrder[bRegion as keyof typeof regionOrder] || 999
-      
-      if (aRegionOrder !== bRegionOrder) {
-        return aRegionOrder - bRegionOrder
-      }
-      
-      // Then sort by division within same region
-      // Division is in currentFaceitLeague.division (populated with depth: 2)
-      // Fall back to checking rating text for "FACEIT Masters/Expert/Advanced"
-      const getDivision = (team: any): string => {
-        // First check linked league
-        if (typeof team.currentFaceitLeague === 'object' && team.currentFaceitLeague?.division) {
-          return team.currentFaceitLeague.division
-        }
-        // Fall back to parsing rating text for FACEIT divisions
-        return divisionFromRating(team.rating) ?? 'Open'
-      }
-      
-      const aDivision = getDivision(a)
-      const bDivision = getDivision(b)
-      
-      const aDivOrder = divisionRank(aDivision)
-      const bDivOrder = divisionRank(bDivision)
-      
-      if (aDivOrder !== bDivOrder) {
-        return aDivOrder - bDivOrder
-      }
-      
-      // Finally sort by SR within same division (high to low)
-      const aRating = parseRating(a.rating) || 0
-      const bRating = parseRating(b.rating) || 0
-      return bRating - aRating
-    })
-
-    return sorted
-  } catch (error) {
-    console.error('Error fetching teams:', error)
-    return []
-  }
-}
-
-/**
- * Parse rating string (e.g., "4.2K" -> 4200) for sorting
- */
-function parseRating(rating: string | undefined): number {
-  if (!rating) return 0
-  const match = rating.match(/([0-9.]+)([KkMm]?)/)
-  if (!match) return 0
-  
-  const num = parseFloat(match[1])
-  const multiplier = match[2]?.toUpperCase()
-  
-  if (multiplier === 'K') return num * 1000
-  if (multiplier === 'M') return num * 1000000
-  return num
-}
-
-/**
- * Save Discord message ID to team document
- */
-async function saveTeamMessageId(teamId: string | number, messageId: string, payload: any): Promise<void> {
-  try {
+  const [slots, staff, result] = await Promise.all([
+    cardMessages(channel, client.user.id),
+    staffCards(payload),
+    payload.find({ collection: 'teams', pagination: false, depth: 1, overrideAccess: true }),
+  ])
+  const teams = sortTeams(result.docs.filter(t => t.active))
+  const target = Number(options?.teamId)
+  const ids = new Map<number, string>()
+  const saveId = async (id: number, discordCardMessageId: string | null) => {
     await payload.update({
-      collection: 'teams',
-      id: teamId,
-      data: {
-        discordCardMessageId: messageId,
-      },
-      context: {
-        skipDiscordUpdate: true, // Prevent afterChange hook from firing Discord update
-      },
+      collection: 'teams', id, data: { discordCardMessageId },
+      context: { skipDiscordUpdate: true }, overrideAccess: true,
     })
-  } catch (error) {
-    console.error('Error saving team message ID:', error)
   }
+
+  if (rebuild) {
+    for (const message of slots) await message.delete()
+    slots.length = 0
+  } else if (options?.forceRepost) {
+    const team = teams.find(t => t.id === target)
+    const index = slots.findIndex(slot => slot.id === team?.discordCardMessageId && slot.embeds[0].title === team?.name)
+    if (index >= 0) {
+      const [old] = slots.splice(index, 1)
+      await old.delete()
+    }
+  }
+
+  for (const [i, embed] of staff.entries()) {
+    const slot = slots[i]
+    if (!slot) await channel.send({ embeds: [embed] })
+    else if (!options || slot.embeds[0].title !== embed.data.title || slot.embeds[0].description !== embed.data.description) {
+      await slot.edit({ embeds: [embed] })
+    }
+  }
+  for (const [i, team] of teams.entries()) {
+    const slot = slots[staff.length + i]
+    let id = slot?.id
+    if (!options || team.id === target || !slot || slot.id !== team.discordCardMessageId || slot.embeds[0].title !== team.name) {
+      const embed = await buildEnhancedTeamEmbed(team, payload)
+      const message = slot ? await slot.edit({ embeds: [embed] }) : await channel.send({ embeds: [embed] })
+      id = message.id
+    }
+    if (id !== team.discordCardMessageId) await saveId(team.id, id)
+    ids.set(team.id, id)
+  }
+  for (const extra of slots.slice(staff.length + teams.length)) await extra.delete()
+  for (const team of result.docs) {
+    if (!team.active && team.discordCardMessageId) await saveId(team.id, null)
+  }
+  return ids
+}
+
+const CARD_LOCK = 'discord-server-info'
+
+export async function postOrUpdateTeamCard(options: TeamCardOptions): Promise<string | null> {
+  if (!process.env.DISCORD_CARDS_CHANNEL) return null
+  const ids = await withKeyedLock(CARD_LOCK, () => syncCards(options))
+  return ids.get(Number(options.teamId)) ?? null
+}
+
+export async function updateAllTeamCards(): Promise<number> {
+  const ids = await withKeyedLock(CARD_LOCK, () => syncCards())
+  return ids.size
+}
+
+export async function refreshAllTeamCards(): Promise<void> {
+  await withKeyedLock(CARD_LOCK, () => syncCards(undefined, true))
+}
+
+/** Refresh staff and displaced slots only. Leave correctly placed team embeds intact. */
+export async function refreshStaffCards(): Promise<void> {
+  await withKeyedLock(CARD_LOCK, () => syncCards({}))
 }

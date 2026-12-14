@@ -552,3 +552,19 @@
     &:hover { opacity: 0.85; }
   }
 }
+
+.se-grid__pick-player {
+  width: 100%;
+  min-height: 34px;
+  cursor: pointer;
+  border: none;
+  color: inherit;
+  background: transparent;
+}
+.se-grid__dropdown {
+  width: 220px;
+  max-height: min(300px, calc(100dvh - 16px));
+  input { width: 100%; box-sizing: border-box; }
+  p { white-space: normal; padding: 0 0.75rem; }
+  small { margin-left: auto; }
+}

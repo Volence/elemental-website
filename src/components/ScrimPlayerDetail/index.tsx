@@ -1,5 +1,8 @@
 'use client'
 
+import { formatScrimDate, scrimDate } from '@/components/ScrimShared/date'
+
+import Link from 'next/link'
 import React, { useState, useEffect, useRef } from 'react'
 import { AdminTabs } from '@/admin-kit'
 import { Loader2, AlertCircle, ArrowLeft, ChevronDown, Swords, Heart, Crosshair, Zap, Clock, Skull, Trophy, MapPin, TrendingUp, Flame } from 'lucide-react'
@@ -36,6 +39,8 @@ type HeroPoolEntry = {
   totalDeaths: number
   totalDamage: number
   totalHealing: number
+  healingMissingMaps: number
+  healingRecoveredMaps: number
   totalFB: number
   // Extended stats
   allDamageDealt: number
@@ -64,6 +69,8 @@ type HeroPoolEntry = {
   fbPer10: number
   damagePer10: number
   healingPer10: number
+  allDamagePer10: number
+  ultsEarnedPer10: number
   ultsPer10: number
   soloKillsPer10: number
   // Advanced per-hero stats
@@ -77,6 +84,7 @@ type HeroPoolEntry = {
 }
 
 type MapEntry = {
+  healingMissing: boolean
   mapDataId: number
   mapName: string
   mapType: string
@@ -146,8 +154,8 @@ const BG_INNER = 'rgba(255, 255, 255, 0.02)'
 const BORDER = 'rgba(255, 255, 255, 0.06)'
 const BORDER_GLOW = 'rgba(255, 255, 255, 0.08)'
 const TEXT_PRIMARY = '#f0f0f5'
-const TEXT_SECONDARY = '#71717a'
-const TEXT_DIM = '#52525b'
+const TEXT_SECONDARY = '#ababba'
+const TEXT_DIM = '#92929f'
 
 const BAR_COLORS = [CYAN, PURPLE, GREEN, AMBER, RED, '#ec4899', '#6366f1']
 
@@ -162,9 +170,6 @@ function formatTime(seconds: number): string {
   const s = Math.floor(seconds % 60)
   if (m > 0) return `${m}m ${s.toString().padStart(2, '0')}s`
   return `${s}s`
-}
-function formatDate(iso: string): string {
-  return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
 }
 function formatPct(n: number): string {
   return `${n.toFixed(1)}%`
@@ -222,9 +227,13 @@ export default function ScrimPlayerDetailView({ apiBase, readOnly = false }: Scr
           ? `/api/player-stats?personId=${personId}&range=${range}`
           : `/api/player-stats?player=${encodeURIComponent(playerName!)}&range=${range}`)
 
-    fetch(url)
+    const controller = new AbortController()
+    setLoading(true)
+    setError(null)
+    fetch(url, { signal: controller.signal })
       .then((r) => r.json())
       .then((d) => {
+        if (controller.signal.aborted) return
         if (d.error) setError(d.error)
         else {
           setData(d)
@@ -235,8 +244,9 @@ export default function ScrimPlayerDetailView({ apiBase, readOnly = false }: Scr
           }
         }
       })
-      .catch(() => setError('Failed to fetch player stats'))
-      .finally(() => setLoading(false))
+      .catch(() => { if (!controller.signal.aborted) setError('Failed to fetch player stats') })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
   }, [range, apiBase])
 
   if (loading) {
@@ -256,12 +266,13 @@ export default function ScrimPlayerDetailView({ apiBase, readOnly = false }: Scr
     return (
       <>
       {!readOnly && <ScrimAnalyticsTabs activeTab="players" />}
+      {range !== 'all' && <RangeFilter value={range} onChange={setRange} />}
       <div className="scrim-players__error">
         <p><AlertCircle size={16} style={{ verticalAlign: 'middle', marginRight: '6px' }} />{error || 'Unknown error'}</p>
         {!readOnly && (
-          <a href="/admin/scrim-players" className="scrim-detail__back-link">
+          <Link href="/admin/scrim-players" className="scrim-detail__back-link">
             <ArrowLeft size={12} /> Back to players
-          </a>
+          </Link>
         )}
       </div>
       </>
@@ -285,6 +296,7 @@ export default function ScrimPlayerDetailView({ apiBase, readOnly = false }: Scr
     return mapSortDir === 'asc' ? cmp : -cmp
   })
 
+  const partialHealing = data.heroPool.some(h => h.healingMissingMaps > 0)
   const kd = data.career.deaths > 0
     ? (data.career.eliminations / data.career.deaths).toFixed(2)
     : data.career.eliminations.toString()
@@ -309,9 +321,9 @@ export default function ScrimPlayerDetailView({ apiBase, readOnly = false }: Scr
               { label: 'Players', href: '/admin/scrim-players' },
               { label: data.player.name },
             ]} />
-            <a href="/admin/scrim-players" className="scrim-detail__back-link">
+            <Link href="/admin/scrim-players" className="scrim-detail__back-link">
               <ArrowLeft size={12} /> Back to Players
-            </a>
+            </Link>
           </>
         )}
         <div className="scrim-detail__header-row">
@@ -368,7 +380,7 @@ export default function ScrimPlayerDetailView({ apiBase, readOnly = false }: Scr
       <div className="scrim-detail__stat-grid">
         <SummaryCard label="K/D Ratio" value={kd} sub={`${data.career.eliminations} E / ${data.career.deaths} D`} accentColor={CYAN} icon={<Swords size={16} />} />
         <SummaryCard label="Total Damage" value={formatNumber(data.career.damage)} sub={`${formatNumber(Math.round(data.career.damage / data.player.mapsPlayed))} avg per map`} accentColor={RED} icon={<Flame size={16} />} />
-        <SummaryCard label="Total Healing" value={formatNumber(data.career.healing)} sub={`${formatNumber(Math.round(data.career.healing / data.player.mapsPlayed))} avg per map`} accentColor={GREEN} icon={<Heart size={16} />} />
+        <SummaryCard label="Total Healing" value={partialHealing && !data.career.healing ? '—' : formatNumber(data.career.healing)} sub={partialHealing ? 'Incomplete log data' : `${formatNumber(Math.round(data.career.healing / data.player.mapsPlayed))} avg per map`} accentColor={GREEN} icon={<Heart size={16} />} />
         <SummaryCard label="Avg First Pick" value={`${data.career.avgFirstPickPct}%`} sub={`${data.career.avgFirstDeathPct}% avg first death`} accentColor={PURPLE} icon={<Crosshair size={16} />} />
       </div>
 
@@ -453,12 +465,12 @@ export default function ScrimPlayerDetailView({ apiBase, readOnly = false }: Scr
                     <span className="scrim-detail__map-td--type">{m.mapType}</span>
                   </td>
                   <td className="scrim-detail__map-td scrim-detail__map-td--secondary">{m.hero}</td>
-                  <td className="scrim-detail__map-td scrim-detail__map-td--date">{formatDate(m.scrimDate)}</td>
+                  <td className="scrim-detail__map-td scrim-detail__map-td--date">{formatScrimDate(m.scrimDate)}</td>
                   <td className="scrim-detail__map-td scrim-detail__map-td--stat">{m.eliminations}</td>
                   <td className="scrim-detail__map-td scrim-detail__map-td--stat">{m.deaths}</td>
                   <td className="scrim-detail__map-td scrim-detail__map-td--stat">{m.finalBlows}</td>
                   <td className="scrim-detail__map-td scrim-detail__map-td--stat">{formatNumber(m.damage)}</td>
-                  <td className="scrim-detail__map-td scrim-detail__map-td--stat">{formatNumber(m.healing)}</td>
+                  <td className="scrim-detail__map-td scrim-detail__map-td--stat">{m.healingMissing ? '—' : formatNumber(m.healing)}</td>
                   <td className="scrim-detail__map-td scrim-detail__map-td--stat" style={{ color: m.firstPickPct > 20 ? GREEN : TEXT_PRIMARY, fontWeight: m.firstPickPct > 20 ? 600 : 400 }}>{m.firstPickPct}%</td>
                   <td className="scrim-detail__map-td scrim-detail__map-td--stat" style={{ color: m.firstDeathPct > 20 ? RED : TEXT_PRIMARY, fontWeight: m.firstDeathPct > 20 ? 600 : 400 }}>{m.firstDeathPct}%</td>
                   <td className="scrim-detail__map-td scrim-detail__map-td--stat">{m.fletaPct}%</td>
@@ -547,7 +559,7 @@ export default function ScrimPlayerDetailView({ apiBase, readOnly = false }: Scr
                     <td className="scrim-detail__map-td scrim-detail__map-td--map">
                       {m.mapName} <span className="scrim-detail__map-td--type">{m.mapType}</span>
                     </td>
-                    <td className="scrim-detail__map-td scrim-detail__map-td--date">{formatDate(m.scrimDate)}</td>
+                    <td className="scrim-detail__map-td scrim-detail__map-td--date">{formatScrimDate(m.scrimDate)}</td>
                     <td className="scrim-detail__map-td scrim-detail__map-td--stat" style={{ color: m.firstPickPct > 20 ? GREEN : undefined, fontWeight: m.firstPickPct > 20 ? 600 : undefined }}>{m.firstPickPct}%</td>
                     <td className="scrim-detail__map-td scrim-detail__map-td--stat" style={{ color: m.firstDeathPct > 20 ? RED : undefined, fontWeight: m.firstDeathPct > 20 ? 600 : undefined }}>{m.firstDeathPct}%</td>
                     <td className="scrim-detail__map-td scrim-detail__map-td--stat">{m.fletaPct}%</td>
@@ -763,7 +775,7 @@ export default function ScrimPlayerDetailView({ apiBase, readOnly = false }: Scr
 
     // Build chart data with rich tooltip info
     const chartData = sortedMaps.map((m) => {
-      const date = new Date(m.scrimDate)
+      const date = scrimDate(m.scrimDate)
       const label = chartsMap === 'all'
         ? m.mapName
         : date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
@@ -891,7 +903,7 @@ export default function ScrimPlayerDetailView({ apiBase, readOnly = false }: Scr
           }
           const selectedStat = TREND_STATS[trendStat] ?? TREND_STATS.damagePer10
           const trendChartData = data.trendData.map(t => ({
-            label: new Date(t.scrimDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+            label: scrimDate(t.scrimDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
             value: (t as Record<string, unknown>)[trendStat] as number ?? 0,
           }))
 
@@ -1039,24 +1051,20 @@ function HeroDetailSection({ hero: h, color, isExpanded, onToggle }: {
 }) {
   const kd = h.totalDeaths > 0 ? (h.totalElims / h.totalDeaths).toFixed(2) : h.totalElims.toString()
   const timeMins = h.totalTime / 60
+  const missing = h.healingMissingMaps
+  const recovered = h.healingRecoveredMaps
+  const unavailable = missing > 0 && h.totalHealing === 0
+  const healing = unavailable ? '—' : formatNumber(h.totalHealing)
+  const healingRate = unavailable ? 'No data' : `${formatNumber(h.healingPer10)} /10 min`
 
   return (
     <div className="scrim-detail__hero-section" style={{ borderLeft: `3px solid ${color}`, boxShadow: isExpanded ? `0 0 30px ${color}11` : undefined }}>
       {/* Header - always visible */}
-      <div
+      <button
+        type="button"
+        aria-expanded={isExpanded}
         onClick={onToggle}
-        style={{
-          padding: '16px 24px',
-          cursor: 'pointer',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          transition: 'background 0.2s',
-          position: 'relative',
-          overflow: 'hidden',
-        }}
-        onMouseEnter={(e) => (e.currentTarget.style.background = 'rgba(255,255,255,0.02)')}
-        onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+        className="scrim-detail__hero-header"
       >
         {/* Radial glow behind avatar */}
         <div style={{
@@ -1079,12 +1087,12 @@ function HeroDetailSection({ hero: h, color, isExpanded, onToggle }: {
         </div>
 
         {/* Quick stats in header */}
-        <div style={{ display: 'flex', gap: '24px', alignItems: 'center', position: 'relative' }}>
+        <div className="scrim-detail__hero-quick-stats">
           <QuickStat label="K/D" value={kd} color={parseFloat(kd) >= 2 ? GREEN : parseFloat(kd) < 1 ? RED : TEXT_PRIMARY} />
           <QuickStat label="Elims" value={String(h.totalElims)} />
           <QuickStat label="Deaths" value={String(h.totalDeaths)} />
           <QuickStat label="Dmg" value={formatNumber(h.totalDamage)} />
-          <QuickStat label="Heal" value={formatNumber(h.totalHealing)} />
+          <QuickStat label="Heal" value={healing} />
           <QuickStat label="Ults" value={String(h.ultimatesUsed)} />
           <span style={{
             transition: 'transform 0.35s cubic-bezier(0.4, 0, 0.2, 1)',
@@ -1094,15 +1102,25 @@ function HeroDetailSection({ hero: h, color, isExpanded, onToggle }: {
             <ChevronDown size={16} color={TEXT_DIM} />
           </span>
         </div>
-      </div>
+      </button>
 
       {/* Animated expanded detail area */}
       <AnimatedCollapse isOpen={isExpanded}>
         <div style={{ borderTop: `1px solid ${BORDER_GLOW}`, padding: '24px' }}>
+          {(missing > 0 || recovered > 0) && (
+            <div style={{ color: TEXT_SECONDARY, fontSize: '13px', lineHeight: 1.5, marginBottom: '16px' }}>
+              {missing > 0 && <div>
+                {missing} {missing === 1 ? 'map reports' : 'maps report'} zero healing with no supporting data.
+                {' '}The rate uses only recorded playtime. Enable Log Generator → Healing before the next scrim.
+              </div>}
+              {recovered > 0 && <div>Healing recovered from other log entries on {recovered} {recovered === 1 ? 'map' : 'maps'}.</div>}
+            </div>
+          )}
           {/* Hero identity row + highlight cards */}
-          <div style={{ display: 'grid', gridTemplateColumns: '140px 1fr', gap: '20px', marginBottom: '20px' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px', marginBottom: '20px' }}>
             {/* Large avatar with key stat ring */}
             <div style={{
+              flex: '1 0 120px',
               display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '12px',
               background: `radial-gradient(circle, ${color}0c 0%, transparent 70%)`,
               borderRadius: '12px',
@@ -1120,16 +1138,16 @@ function HeroDetailSection({ hero: h, color, isExpanded, onToggle }: {
               </div>
             </div>
             {/* Highlight cards grid */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '12px' }}>
+            <div style={{ display: 'grid', flex: '6 1 500px', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 120px), 1fr))', gap: '12px' }}>
               <MiniStatCard label="Eliminations" value={String(h.totalElims)} sub={`${formatDecimal(h.elimsPer10)} /10 min`} color={CYAN} />
               <MiniStatCard label="Hero Damage" value={formatNumber(h.totalDamage)} sub={`${formatNumber(h.damagePer10)} /10 min`} color={RED} />
-              <MiniStatCard label="Healing Dealt" value={formatNumber(h.totalHealing)} sub={`${formatNumber(h.healingPer10)} /10 min`} color={GREEN} />
+              <MiniStatCard label="Healing Dealt" value={healing} sub={healingRate} color={GREEN} />
               <MiniStatCard label="Ultimates Used" value={String(h.ultimatesUsed)} sub={`${formatDecimal(h.ultsPer10)} /10 min`} color={PURPLE} />
             </div>
           </div>
 
           {/* Categorized stat groups - 3-column grid */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '14px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 265px), 1fr))', gap: '14px' }}>
             <StatGroupCard title="Combat" color={RED} stats={[
               { label: 'Eliminations', value: String(h.totalElims), sub: `${formatDecimal(h.elimsPer10)} /10` },
               { label: 'Final Blows', value: String(h.totalFB), sub: `${formatDecimal(h.fbPer10)} /10` },
@@ -1143,15 +1161,15 @@ function HeroDetailSection({ hero: h, color, isExpanded, onToggle }: {
             ]} />
 
             <StatGroupCard title="Damage & Survivability" color={AMBER} stats={[
-              { label: 'All Damage', value: formatNumber(h.allDamageDealt), sub: `${formatNumber(h.damagePer10)} /10` },
-              { label: 'Hero Damage', value: formatNumber(h.totalDamage) },
+              { label: 'All Damage', value: formatNumber(h.allDamageDealt), sub: `${formatNumber(h.allDamagePer10)} /10` },
+              { label: 'Hero Damage', value: formatNumber(h.totalDamage), sub: `${formatNumber(h.damagePer10)} /10` },
               { label: 'Barrier Damage', value: formatNumber(h.barrierDamageDealt), sub: timeMins > 0 ? `${formatNumber(Math.round(h.barrierDamageDealt / timeMins * 10))} /10` : '-' },
               { label: 'Damage Taken', value: formatNumber(h.damageTaken), sub: timeMins > 0 ? `${formatNumber(Math.round(h.damageTaken / timeMins * 10))} /10` : '-' },
               { label: 'Damage Mitigated', value: formatNumber(h.damageBlocked), sub: timeMins > 0 ? `${formatNumber(Math.round(h.damageBlocked / timeMins * 10))} /10` : '-' },
             ]} />
 
             <StatGroupCard title="Healing & Support" color={GREEN} stats={[
-              { label: 'Healing Dealt', value: formatNumber(h.totalHealing), sub: `${formatNumber(h.healingPer10)} /10` },
+              { label: 'Healing Dealt', value: healing, sub: healingRate },
               { label: 'Healing Received', value: formatNumber(h.healingReceived), sub: timeMins > 0 ? `${formatNumber(Math.round(h.healingReceived / timeMins * 10))} /10` : '-' },
               { label: 'Self Healing', value: formatNumber(h.selfHealing), sub: timeMins > 0 ? `${formatNumber(Math.round(h.selfHealing / timeMins * 10))} /10` : '-' },
               { label: 'Def. Assists', value: String(h.defensiveAssists), sub: timeMins > 0 ? `${formatDecimal(h.defensiveAssists / timeMins * 10)} /10` : '-' },
@@ -1159,7 +1177,7 @@ function HeroDetailSection({ hero: h, color, isExpanded, onToggle }: {
             ]} />
 
             <StatGroupCard title="Ultimates" color={PURPLE} stats={[
-              { label: 'Ults Earned', value: String(h.ultimatesEarned), sub: `${formatDecimal(h.ultsPer10)} /10` },
+              { label: 'Ults Earned', value: String(h.ultimatesEarned), sub: `${formatDecimal(h.ultsEarnedPer10)} /10` },
               { label: 'Ults Used', value: String(h.ultimatesUsed), sub: `${formatDecimal(h.ultsPer10)} /10` },
               { label: 'Avg Charge Time', value: `${h.avgUltChargeTime}s` },
               { label: 'Kills / Ult', value: formatDecimal(h.avgKillsPerUlt) },
@@ -1179,14 +1197,6 @@ function HeroDetailSection({ hero: h, color, isExpanded, onToggle }: {
               { label: 'First Death', value: `${h.avgFirstDeathPct}%`, sub: h.avgFirstDeathPct > 20 ? 'High - watch positioning' : 'Healthy' },
             ]} />
 
-            <StatGroupCard title="Per 10 Min Overview" color={TEXT_SECONDARY} stats={[
-              { label: 'Elims /10', value: formatDecimal(h.elimsPer10) },
-              { label: 'Deaths /10', value: formatDecimal(h.deathsPer10) },
-              { label: 'FB /10', value: formatDecimal(h.fbPer10) },
-              { label: 'Damage /10', value: formatNumber(h.damagePer10) },
-              { label: 'Healing /10', value: formatNumber(h.healingPer10) },
-              { label: 'Ults /10', value: formatDecimal(h.ultsPer10) },
-            ]} />
           </div>
         </div>
       </AnimatedCollapse>

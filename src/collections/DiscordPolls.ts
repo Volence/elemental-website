@@ -1,3 +1,4 @@
+import { dateFromKey } from '@/utilities/weeklyCalendars'
 import type { CollectionConfig } from 'payload'
 import { staffManagerOrAbove, teamScoped, resolveAccessForReq } from '@/access'
 
@@ -10,8 +11,8 @@ export const DiscordPolls: CollectionConfig = {
   access: {
     // Staff see all polls; team-access people see only their teams' polls.
     read: teamScoped('team'),
-    // Only the system can create (via Discord commands)
-    create: () => true,
+    // Manual creation follows the Schedules page. Discord uses the trusted local API.
+    create: staffManagerOrAbove,
     // Allow updates for schedule editing in admin panel (same access as read)
     update: teamScoped('team'),
     // Admins and staff managers can delete
@@ -59,6 +60,8 @@ export const DiscordPolls: CollectionConfig = {
       type: 'relationship',
       relationTo: 'teams',
       required: true,
+      // teamScoped checks the original document. Only staff may move a schedule.
+      access: { update: async ({ req }) => (await resolveAccessForReq(req))?.canManagePeople ?? false },
       admin: {
         position: 'sidebar',
         description: 'Team this schedule belongs to',
@@ -126,8 +129,8 @@ export const DiscordPolls: CollectionConfig = {
             const start = siblingData?.dateRange?.start
             const end = siblingData?.dateRange?.end
             if (start && end) {
-              const startDate = new Date(start)
-              const endDate = new Date(end)
+              const startDate = dateFromKey(start)
+              const endDate = dateFromKey(end)
               const options: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' }
               return `${startDate.toLocaleDateString('en-US', options)} - ${endDate.toLocaleDateString('en-US', options)}`
             }
@@ -356,6 +359,7 @@ export const DiscordPolls: CollectionConfig = {
         try {
           const preAvails = await req.payload.find({
             collection: 'absences',
+            req,
             where: {
               and: [
                 { team: { equals: typeof teamId === 'object' ? teamId.id : teamId } },
@@ -390,12 +394,14 @@ export const DiscordPolls: CollectionConfig = {
           if (newResponses.length > existingResponses.length) {
             await req.payload.update({
               collection: 'discord-polls' as any,
+              req,
               id: doc.id as any,
               data: {
                 responses: newResponses,
                 responseCount: newResponses.length,
               } as any,
             })
+            return { ...doc, responses: newResponses, responseCount: newResponses.length }
           }
         } catch (err) {
           console.error('[DiscordPolls afterChange] Pre-availability import error:', err)

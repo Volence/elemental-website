@@ -13,18 +13,16 @@ interface Channel {
 interface ChannelItemProps {
   channel: Channel
   categoryId: string
-  index: number
   onRename: (id: string, newName: string) => Promise<void>
   onDelete: (id: string, name: string) => void
   onClone: (id: string, name: string) => void
   onCopyId: (id: string, label: string) => void
   onRefresh: () => void
-  onReorder: (fromIndex: number, toIndex: number) => void
+  onReorder: (fromId: string, toId: string) => void
 }
 
 export const ChannelItem: React.FC<ChannelItemProps> = ({
   channel,
-  index,
   onRename,
   onDelete,
   onClone,
@@ -43,6 +41,8 @@ export const ChannelItem: React.FC<ChannelItemProps> = ({
       try {
         await onRename(channel.id, editValue)
         setIsEditing(false)
+      } catch {
+        // The parent reports the error. Keep the draft for correction.
       } finally {
         setIsSaving(false)
       }
@@ -63,8 +63,9 @@ export const ChannelItem: React.FC<ChannelItemProps> = ({
   }
 
   const handleDragStart = (e: React.DragEvent) => {
+    e.stopPropagation()
     e.dataTransfer.effectAllowed = 'move'
-    e.dataTransfer.setData('channelIndex', index.toString())
+    e.dataTransfer.setData('channel-id', channel.id)
     setIsDragging(true)
   }
 
@@ -74,6 +75,8 @@ export const ChannelItem: React.FC<ChannelItemProps> = ({
   }
 
   const handleDragOver = (e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes('channel-id')) return
+    e.stopPropagation()
     e.preventDefault()
     e.dataTransfer.dropEffect = 'move'
     setDragOver(true)
@@ -85,10 +88,9 @@ export const ChannelItem: React.FC<ChannelItemProps> = ({
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault()
-    const fromIndex = parseInt(e.dataTransfer.getData('channelIndex'))
-    if (fromIndex !== index && !isNaN(fromIndex)) {
-      onReorder(fromIndex, index)
-    }
+    e.stopPropagation()
+    const source = e.dataTransfer.getData('channel-id')
+    if (source && source !== channel.id) onReorder(source, channel.id)
     setDragOver(false)
   }
 

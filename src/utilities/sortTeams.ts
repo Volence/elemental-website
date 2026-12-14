@@ -1,10 +1,9 @@
-import type { Team } from './getTeams'
 import { divisionFromRating, divisionRank } from './divisions'
 
 /**
  * Get region priority for sorting (lower number = higher priority)
  */
-function getRegionPriority(region?: string): number {
+function getRegionPriority(region?: string | null): number {
   switch (region) {
     case 'NA':
       return 1
@@ -26,47 +25,31 @@ function getRegionPriority(region?: string): number {
   }
 }
 
-/**
- * Get rating priority for sorting (lower number = higher priority)
- */
-function getRatingPriority(rating?: string): number {
-  if (!rating) return 999 // Teams without rating go last
-
-  // FACEIT divisions (highest priority): Masters 1 ... Open 5, all above any SR number
-  const division = divisionFromRating(rating)
-  if (division) return divisionRank(division) + 1
-
-  // Numeric ratings (extract number and convert to priority)
-  // Higher numbers = lower priority number (so 4.5K sorts before 4.4K)
-  const numericMatch = rating.match(/(\d+\.?\d*)[Kk]?/)
-  if (numericMatch) {
-    const numericValue = parseFloat(numericMatch[1])
-    // Return negative so higher numbers sort first, but offset by 10 to be after FACEIT tiers
-    return 10 - numericValue
-  }
-
-  // Other ratings (like "T3") go after numeric ratings
-  return 100
+interface RankedTeam {
+  name: string
+  region?: string | null
+  rating?: string | null
+  competitiveRating?: number | null
+  currentFaceitLeague?: number | { division?: string | null } | null
 }
 
-/**
- * Sort teams by region (NA, EMEA, SA) then by rating within each region
- */
-export function sortTeams(teams: Team[]): Team[] {
-  return [...teams].sort((a, b) => {
-    // First sort by region
-    const regionA = getRegionPriority(a.region)
-    const regionB = getRegionPriority(b.region)
-
-    if (regionA !== regionB) {
-      return regionA - regionB
-    }
-
-    // Within same region, sort by rating
-    const ratingA = getRatingPriority(a.rating)
-    const ratingB = getRatingPriority(b.rating)
-
-    return ratingA - ratingB
-  })
+function division(team: RankedTeam) {
+  const league = typeof team.currentFaceitLeague === 'object' ? team.currentFaceitLeague : null
+  return divisionRank(league?.division || divisionFromRating(team.rating))
 }
 
+function sr(team: RankedTeam) {
+  if (team.competitiveRating != null) return team.competitiveRating
+  const match = team.rating?.match(/(\d+(?:\.\d+)?)\s*(k?)/i)
+  return match ? Number(match[1]) * (match[2] ? 1000 : 1) : 0
+}
+
+/** Stable even when Payload returns tied ratings in a different order after an edit. */
+export function sortTeams<T extends RankedTeam>(teams: T[]): T[] {
+  return [...teams].sort((a, b) =>
+    getRegionPriority(a.region) - getRegionPriority(b.region) ||
+    division(a) - division(b) ||
+    sr(b) - sr(a) ||
+    a.name.localeCompare(b.name),
+  )
+}

@@ -23,10 +23,11 @@ export async function getTeamsForAccess(payload: Payload): Promise<AccessTeamInp
         limit: 0,
         depth: 0,
         overrideAccess: true,
-        select: { region: true, manager: true, coaches: true, captain: true },
+        select: { name: true, region: true, manager: true, coaches: true, captain: true },
       })
       const teams: AccessTeamInput[] = (res.docs as any[]).map((t) => ({
         id: Number(t.id),
+        name: t.name,
         region: t.region ?? null,
         manager: t.manager ?? [],
         coaches: t.coaches ?? [],

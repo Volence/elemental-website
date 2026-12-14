@@ -10,13 +10,7 @@ import configPromise from '@payload-config'
 import prisma from '@/lib/prisma'
 import { joinLobby, createOpenLobby, getActiveBan, findActiveLobbyForUser, blocksNewLobby } from '@/pug'
 
-const OPEN_ROLES = [
-  { label: 'Tank', value: 'tank' },
-  { label: 'Flex DPS', value: 'flex_dps' },
-  { label: 'Hitscan DPS', value: 'hitscan_dps' },
-  { label: 'Flex Support', value: 'flex_support' },
-  { label: 'Main Support', value: 'main_support' },
-]
+import { OPEN_ROLES, roleLabel } from './roles'
 
 export async function handlePugQueue(interaction: ChatInputCommandInteraction): Promise<void> {
   await interaction.deferReply({ ephemeral: true })
@@ -32,8 +26,8 @@ export async function handlePugQueue(interaction: ChatInputCommandInteraction): 
     limit: 1,
   })
 
-  if (users.docs.length === 0) {
-    await interaction.editReply('❌ No website account linked to your Discord. Log in at elmt.gg and link your Discord.')
+  if (!users.docs[0] || users.docs[0].isInactive || users.docs[0].mergedInto) {
+    await interaction.editReply('❌ No active website account linked to your Discord. Log in at elmt.gg and link your Discord.')
     return
   }
 
@@ -41,6 +35,11 @@ export async function handlePugQueue(interaction: ChatInputCommandInteraction): 
 
   if (!user.pugTiers?.includes('open')) {
     await interaction.editReply('❌ You are not registered for open-tier PUGs. Register at elmt.gg/pugs/register')
+    return
+  }
+
+  if (!user.pugBattleTag?.includes('#')) {
+    await interaction.editReply('Add your Battle.net BattleTag on the website before joining a lobby.')
     return
   }
 
@@ -62,23 +61,19 @@ export async function handlePugQueue(interaction: ChatInputCommandInteraction): 
   const row = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(roleMenu)
   await interaction.editReply({ content: 'Select the roles you can play:', components: [row] })
 
-  let collector
-  try {
-    const response = await interaction.fetchReply()
-    collector = response.createMessageComponentCollector({
-      componentType: ComponentType.StringSelect,
-      time: 30_000,
-      max: 1,
-    })
-  } catch {
-    await interaction.editReply('❌ Failed to create role selector.')
+  const response = await interaction.fetchReply()
+  const selected = await response.awaitMessageComponent({
+    componentType: ComponentType.StringSelect,
+    filter: choice => choice.user.id === interaction.user.id && choice.customId === 'pug_role_select',
+    time: 30_000,
+  }).catch(() => null)
+  if (!selected) {
+    await interaction.editReply({ content: 'Role selection timed out. Run /pug queue to try again.', components: [] })
     return
   }
-
-  collector.on('collect', async (selectInteraction) => {
-    const selectedRoles = selectInteraction.values
-    await selectInteraction.deferUpdate()
-
+  await selected.deferUpdate()
+  const selectedRoles = selected.values
+  try {
     const activeSeason = await payload.find({
       collection: 'pug-seasons',
       where: { and: [{ tier: { equals: 'open' } }, { active: { equals: true } }] },
@@ -91,10 +86,20 @@ export async function handlePugQueue(interaction: ChatInputCommandInteraction): 
       return
     }
 
-    let lobby = await prisma.pugLobby.findFirst({
+    const candidates = await prisma.pugLobby.findMany({
       where: { tier: 'open', status: 'OPEN', payloadSeasonId: season.id, region },
-      orderBy: { createdAt: 'asc' },
+      orderBy: [{ players: { _count: 'desc' } }, { createdAt: 'asc' }],
     })
+    let lobby
+    for (const candidate of candidates) {
+      try {
+        await joinLobby(candidate.id, user.id, selectedRoles)
+        lobby = candidate
+        break
+      } catch (error) {
+        if (!(error instanceof Error) || !/role slots are full|not accepting players/.test(error.message)) throw error
+      }
+    }
 
     if (!lobby) {
       // A player still in an active lobby cannot join whatever we make, so making it
@@ -108,25 +113,16 @@ export async function handlePugQueue(interaction: ChatInputCommandInteraction): 
         return
       }
       lobby = await createOpenLobby(user.id, season.id, region)
-    }
-
-    try {
       await joinLobby(lobby.id, user.id, selectedRoles)
-    } catch (err: any) {
-      await interaction.editReply({ content: `❌ ${err.message}`, components: [] })
-      return
     }
-
     await interaction.editReply({
-      content: `✅ Queued for PUG #${lobby.lobbyNumber} as **${selectedRoles.join(', ')}**.\nView lobby: https://elmt.gg/pugs/lobby/${lobby.id}`,
+      content: `✅ Queued for PUG #${lobby.lobbyNumber} as **${selectedRoles.map(roleLabel).join(', ')}**.\nView lobby: https://elmt.gg/pugs/lobby/${lobby.id}`,
       components: [],
     })
-    collector.stop()
-  })
-
-  collector.on('end', (_, reason) => {
-    if (reason === 'time') {
-      interaction.editReply({ content: '⏱️ Role selection timed out.', components: [] }).catch(() => {})
-    }
-  })
+  } catch (error) {
+    console.error('[pug queue] Could not join lobby', error)
+    await interaction.editReply({
+      content: 'Could not finish queuing. Check /pug status before trying again.', components: [],
+    })
+  }
 }

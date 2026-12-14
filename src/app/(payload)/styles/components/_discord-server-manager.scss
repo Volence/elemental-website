@@ -1201,10 +1201,11 @@
           background: rgba($admin-accent-primary, 0.05);
         }
 
-        input[type="checkbox"] {
-          width: 16px;
-          height: 16px;
-          cursor: pointer;
+        select {
+          width: auto;
+          margin-left: auto;
+          flex-shrink: 0;
+          padding: $spacing-xs;
         }
 
         span {
@@ -4379,5 +4380,28 @@
   &__status {
     color: $admin-text-secondary;
     font-size: $font-size-sm;
+  }
+}
+
+.discord-server-manager {
+  .modal-body [role='alert'] {
+    color: $admin-accent-warning;
+    margin-bottom: $spacing-md;
+    overflow-wrap: anywhere;
+  }
+
+  @media (max-width: 600px) {
+    .provision-team-tab {
+      .stats-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+        gap: $spacing-xs;
+        .stat-card { padding: $spacing-sm $spacing-xs; }
+        .stat-value { font-size: 1.5rem; }
+        .stat-label { font-size: 0.76rem; letter-spacing: 0; overflow-wrap: anywhere; }
+      }
+      .provision-form, .provision-preview { padding: $spacing-md; }
+      .provision-preview, .provision-result { overflow-wrap: anywhere; }
+      .provisioned-teams { overflow-x: auto; }
+    }
   }
 }

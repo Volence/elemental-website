@@ -6,6 +6,7 @@ import {
   splitAtBoundaries,
   schedulePostRelevantChange,
   scheduleMatchesWhere,
+  scheduleDayStart,
   announceButtonLabel,
   formatStreamAnnouncement,
   postIsFromEarlierWeek,
@@ -15,33 +16,31 @@ import {
 } from '@/utilities/productionSchedulePost'
 
 describe('scheduleMatchesWhere', () => {
-  const since = new Date('2026-09-14T00:00:00.000Z')
-
-  it('asks for upcoming, ticked, live matches when nothing is posted', () => {
-    expect(scheduleMatchesWhere(since, [])).toEqual({
-      and: [
-        { date: { greater_than_equal: '2026-09-14T00:00:00.000Z' } },
-        { 'productionWorkflow.includeInSchedule': { equals: true } },
-        { 'productionWorkflow.isArchived': { not_equals: true } },
-        { status: { not_in: ['complete', 'cancelled'] } },
-      ],
-    })
+  it('uses Eastern midnight for the builder, including on DST change days', () => {
+    expect(scheduleDayStart(new Date('2026-12-15T03:00Z')).toISOString()).toBe('2026-12-14T05:00:00.000Z')
+    expect(scheduleDayStart(new Date('2026-03-08T12:00Z')).toISOString()).toBe('2026-03-08T05:00:00.000Z')
+    expect(scheduleDayStart(new Date('2026-11-01T12:00Z')).toISOString()).toBe('2026-11-01T04:00:00.000Z')
+    expect(scheduleDayStart(new Date('2026-12-17T12:00Z'), true).toISOString()).toBe('2026-12-14T05:00:00.000Z')
   })
 
-  it('keeps matches already in the post once they are played, archived or complete', () => {
-    const where = scheduleMatchesWhere(since, [11, 12])
-    expect(where).toEqual({
-      or: [
-        scheduleMatchesWhere(since, []),
-        {
-          and: [
-            { id: { in: [11, 12] } },
-            { 'productionWorkflow.includeInSchedule': { equals: true } },
-            { status: { not_equals: 'cancelled' } },
-          ],
-        },
-      ],
-    })
+  const since = new Date('2026-09-14T04:00:00.000Z')
+  const criteria = [
+    { date: { greater_than_equal: '2026-09-14T04:00:00.000Z' } },
+    { 'productionWorkflow.includeInSchedule': { equals: true } },
+    { 'productionWorkflow.coverageStatus': { in: ['partial', 'full'] } },
+  ]
+  it('only posts upcoming, checked, covered matches in the selection', () => {
+    expect(scheduleMatchesWhere(since, [11, 12]).and).toEqual([
+      ...criteria, { id: { in: [11, 12] } },
+      { 'productionWorkflow.isArchived': { not_equals: true } },
+      { status: { not_in: ['complete', 'cancelled'] } },
+    ])
+  })
+
+  it('retains played matches on automatic edits only within the posted selection', () => {
+    expect(scheduleMatchesWhere(since, [11, 12], true).and).toEqual([
+      ...criteria, { id: { in: [11, 12] } }, { status: { not_equals: 'cancelled' } },
+    ])
   })
 })
 
@@ -196,6 +195,11 @@ describe('schedulePostRelevantChange', () => {
     const off = match({ productionWorkflow: { includeInSchedule: false, coverageStatus: 'full' } })
     expect(schedulePostRelevantChange(off, off)).toBe(false)
     expect(schedulePostRelevantChange(off, undefined)).toBe(false)
+  })
+  it('refreshes when a listed broadcast is archived or loses coverage', () => {
+    for (const change of [{ isArchived: true }, { coverageStatus: 'none' }]) {
+      expect(schedulePostRelevantChange(match({ productionWorkflow: { ...base.productionWorkflow, ...change } }), base)).toBe(true)
+    }
   })
   it('fires when a match is added to or removed from the schedule', () => {
     const off = match({ productionWorkflow: { includeInSchedule: false, coverageStatus: 'full' } })

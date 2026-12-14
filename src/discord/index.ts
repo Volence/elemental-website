@@ -14,11 +14,8 @@ export async function startDiscordBot(): Promise<void> {
     const client = await initializeDiscordBot()
     if (!client) return
 
-    // Register slash commands
-    await registerCommands()
-
-    // Setup interaction handlers
     setupInteractionHandlers()
+    await registerCommands()
 
   } catch (error) {
     console.error('❌ Failed to start Discord bot:', error)

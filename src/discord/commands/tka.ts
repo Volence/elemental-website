@@ -1,24 +1,19 @@
 import type { ChatInputCommandInteraction, ThreadChannel } from 'discord.js'
-import { MessageFlags, ChannelType } from 'discord.js'
+import { resolveAccessForUser } from '@/access'
+import { MessageFlags, ChannelType, PermissionFlagsBits } from 'discord.js'
 
 export async function handleThreadKeepAlive(
   interaction: ChatInputCommandInteraction,
 ): Promise<void> {
-  const channel = interaction.channel
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral })
   const action = interaction.options.getString('action') ?? 'toggle'
-
-  // Check if this is a thread channel (includes forum posts)
+  const channel = interaction.channel ?? await interaction.client.channels.fetch(interaction.channelId).catch(() => null)
   if (!channel || !isThreadChannel(channel)) {
-    await interaction.reply({
-      content: '❌ This command can only be used in a thread or forum post.',
-      flags: MessageFlags.Ephemeral,
-    })
+    await interaction.editReply({ content: 'This command can only be used in a thread or forum post.' })
     return
   }
 
   try {
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral })
-
     const thread = channel as ThreadChannel
     const threadId = thread.id
     const threadName = thread.name
@@ -32,7 +27,6 @@ export async function handleThreadKeepAlive(
     const payload = await getPayload({ config: configPromise.default })
 
     // Check if thread is already being watched
-    // Using 'as any' because payload types need to be regenerated after adding WatchedThreads collection
     const existing = await payload.find({
       collection: 'watched-threads' as any,
       where: {
@@ -51,6 +45,31 @@ export async function handleThreadKeepAlive(
           ? `✅ **${threadName}** is being kept alive automatically.\n\nLast kept alive: ${doc?.lastKeptAliveAt ? `<t:${Math.floor(new Date(doc.lastKeptAliveAt as string).getTime() / 1000)}:R>` : 'Never'}\nKeep-alive count: ${doc?.keepAliveCount || 0}`
           : `❌ **${threadName}** is not being watched. Use \`/tka\` or \`/tka action:add\` to add it.`,
       })
+      return
+    }
+
+    const users = await payload.find({
+      collection: 'people', where: { discordId: { equals: interaction.user.id } }, limit: 1, depth: 0,
+    })
+    const person = users.docs[0]
+    const linked = person && !person.isInactive && !person.mergedInto ? person : null
+    const addedBy = linked?.id
+    const access = linked ? await resolveAccessForUser(payload, linked) : null
+    let canChange = thread.ownerId === interaction.user.id ||
+      interaction.memberPermissions?.has(PermissionFlagsBits.ManageThreads) || access?.canManagePeople
+    if (!canChange && access?.teamIds.size) {
+      const teams = await payload.find({
+        collection: 'teams', depth: 0, limit: 1,
+        where: { and: [
+          { id: { in: [...access.teamIds] } },
+          { or: ['availabilityThreadId', 'calendarThreadId', 'scheduleThreadId', 'scrimCodesThreadId']
+            .map(field => ({ [`discordThreads.${field}`]: { equals: threadId } })) },
+        ] },
+      })
+      canChange = teams.docs.length > 0
+    }
+    if (!canChange) {
+      await interaction.editReply({ content: 'Ask the thread owner, a thread moderator or the team’s manager to change keep-alive.' })
       return
     }
 
@@ -77,16 +96,6 @@ export async function handleThreadKeepAlive(
     if (thread.archived) {
       await thread.setArchived(false)
     }
-
-    // Try to find user by Discord ID
-    const users = await payload.find({
-      collection: 'people',
-      where: {
-        discordId: { equals: interaction.user.id },
-      },
-      limit: 1,
-    })
-    const addedBy = users.docs.length > 0 ? users.docs[0].id : undefined
 
     if (existing.docs.length > 0) {
       // Update existing record

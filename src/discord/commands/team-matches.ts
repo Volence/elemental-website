@@ -1,3 +1,4 @@
+import { commandTeam, teamColor, perspective, teamMatches, pages, sendEmbeds } from '../utils/matchCommands'
 import type { ChatInputCommandInteraction } from 'discord.js'
 import { EmbedBuilder } from 'discord.js'
 import { getPayload } from 'payload'
@@ -9,41 +10,20 @@ export async function handleTeamMatches(interaction: ChatInputCommandInteraction
   try {
     await interaction.deferReply()
 
-    // Fetch team from database
     const payload = await getPayload({ config: configPromise })
-    const teamResult = await payload.find({
-      collection: 'teams',
-      where: {
-        slug: {
-          equals: teamSlug,
-        },
-      },
-      limit: 1,
-    })
+    const team = await commandTeam(payload, interaction, teamSlug)
+    if (!team) return
 
-    if (!teamResult.docs.length) {
-      await interaction.editReply({
-        content: `❌ Team not found: \`${teamSlug}\``,
-      })
-      return
-    }
-
-    const team = teamResult.docs[0]
-
-    // Fetch upcoming matches (check both legacy 'team' and new 'team1Internal' fields)
+    // Include internal fixtures from either side.
     const now = new Date()
     const matches = await payload.find({
       collection: 'matches',
       where: {
         and: [
-          {
-            or: [
-              { team: { equals: team.id } },
-              { team1Internal: { equals: team.id } },
-            ],
-          },
+          teamMatches(team.id),
           { date: { greater_than_equal: now.toISOString() } },
           { status: { equals: 'scheduled' } },
+          { isTournamentSlot: { not_equals: true } },
         ],
       },
       limit: 10,
@@ -53,7 +33,7 @@ export async function handleTeamMatches(interaction: ChatInputCommandInteraction
 
     const embed = new EmbedBuilder()
       .setTitle(`Upcoming Matches • ${team.name}`)
-      .setColor(team.brandingPrimary ? parseInt(team.brandingPrimary.replace('#', ''), 16) : 0x3498db)
+      .setColor(teamColor(team.brandingPrimary, 0x3498db))
 
     // Add team logo
     if (team.logo) {
@@ -75,7 +55,7 @@ export async function handleTeamMatches(interaction: ChatInputCommandInteraction
         const dateStr = `<t:${Math.floor(matchDate.getTime() / 1000)}:F>`
 
         // Get opponent name
-        const opponentName = match.opponent || 'TBD'
+        const opponentName = perspective(match, team.id).opponent
 
         // Match league/division + playoff tag
         const leagueInfo = match.league ? ` • ${match.league}` : ''
@@ -92,7 +72,11 @@ export async function handleTeamMatches(interaction: ChatInputCommandInteraction
         matchLines.push(matchLine)
       }
 
-      embed.setDescription(matchLines.join('\n\n'))
+      const descriptions = pages(matchLines, 4096)
+      if (descriptions.length > 1) {
+        return sendEmbeds(interaction, descriptions.map(text => new EmbedBuilder(embed.toJSON()).setDescription(text)))
+      }
+      embed.setDescription(descriptions[0])
     }
 
     await interaction.editReply({ embeds: [embed] })

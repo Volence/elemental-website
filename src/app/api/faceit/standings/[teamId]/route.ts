@@ -14,9 +14,9 @@ export async function GET(
 ) {
   try {
     const { teamId: teamIdStr } = await params
-    const teamId = parseInt(teamIdStr)
+    const teamId = Number(teamIdStr)
     
-    if (isNaN(teamId)) {
+    if (!Number.isSafeInteger(teamId) || teamId <= 0) {
       return NextResponse.json(
         { error: 'Invalid team ID' },
         { status: 400 }
@@ -34,7 +34,7 @@ export async function GET(
           { isActive: { equals: true } },
         ],
       },
-      limit: 1,
+      limit: 1, depth: 0, sort: '-createdAt',
     })
     
     const currentSeason = currentSeasons.docs[0] || null
@@ -46,10 +46,11 @@ export async function GET(
         and: [
           { team: { equals: teamId } },
           { isActive: { equals: false } },
+          { hideHistoricalData: { not_equals: true } },
         ],
       },
-      sort: '-seasonName',
-      limit: 10,
+      sort: '-createdAt', depth: 0,
+      pagination: false,
     })
     
     // Check for playoff season
@@ -61,7 +62,7 @@ export async function GET(
           { inPlayoffs: { equals: true } },
         ],
       },
-      limit: 1,
+      limit: 1, depth: 0, sort: '-createdAt',
     })
 
     const playoffSeason = playoffSeasons.docs[0] || null
@@ -90,7 +91,7 @@ export async function GET(
         season: effectiveCurrentSeason.seasonName,
         rank: effectiveCurrentSeason.standings?.currentRank,
         totalTeams: effectiveCurrentSeason.standings?.totalTeams,
-        record: `${effectiveCurrentSeason.standings?.wins}-${effectiveCurrentSeason.standings?.losses}`,
+        record: effectiveCurrentSeason.standings?.wins == null || effectiveCurrentSeason.standings?.losses == null ? '—' : `${effectiveCurrentSeason.standings?.wins}-${effectiveCurrentSeason.standings?.losses}`,
         wins: effectiveCurrentSeason.standings?.wins,
         losses: effectiveCurrentSeason.standings?.losses,
         ties: effectiveCurrentSeason.standings?.ties,
@@ -112,7 +113,7 @@ export async function GET(
         season: season.seasonName,
         rank: season.standings?.currentRank,
         totalTeams: season.standings?.totalTeams,
-        record: `${season.standings?.wins}-${season.standings?.losses}`,
+        record: season.standings?.wins == null || season.standings?.losses == null ? '—' : `${season.standings?.wins}-${season.standings?.losses}`,
         wins: season.standings?.wins,
         losses: season.standings?.losses,
         points: season.standings?.points,

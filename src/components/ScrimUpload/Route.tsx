@@ -34,7 +34,7 @@ const ScrimUploadRoute = async ({
       viewActions={[]}
       visibleEntities={initPageResult.visibleEntities}
     >
-      <ScrimUploadView allowOrgUpload={canUpload} forceExternal={!canUpload && canUploadExternal} />
+      <ScrimUploadView allowExternal={canUploadExternal} forceExternal={!canUpload && canUploadExternal} />
     </DefaultTemplate>
   )
 }

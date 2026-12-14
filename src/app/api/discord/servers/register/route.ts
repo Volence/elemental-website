@@ -11,12 +11,13 @@ export async function POST(request: NextRequest) {
   if (adminCheck) return adminCheck
 
   try {
-    const { guildId, label, region } = (await request.json()) as {
+    const { guildId, label, region, commandsOnly } = (await request.json()) as {
+      commandsOnly?: boolean
       guildId?: string
       label?: string
       region?: string
     }
-    if (!guildId || !label) {
+    if (!guildId || (!label && !commandsOnly)) {
       return NextResponse.json({ success: false, error: 'guildId and label are required' }, { status: 400 })
     }
 
@@ -32,6 +33,16 @@ export async function POST(request: NextRequest) {
       limit: 1,
     })
 
+    const primary = guildId === process.env.DISCORD_GUILD_ID
+    if (commandsOnly) {
+      if (!primary && !existing.docs[0]?.active) {
+        return NextResponse.json({ success: false, error: 'Register an active server first.' }, { status: 400 })
+      }
+      const commandStatus = await registerCommandsForGuild(guildId, primary ? 'primary' : 'region')
+      return NextResponse.json({ success: true, commandStatus })
+    }
+    if (!label?.trim()) return NextResponse.json({ success: false, error: 'Enter a server label.' }, { status: 400 })
+
     let doc
     if (existing.docs.length > 0) {
       doc = await payload.update({
@@ -42,10 +53,10 @@ export async function POST(request: NextRequest) {
     } else {
       doc = await payload.create({
         collection: 'discord-servers',
-        data: { label, guildId, region: region ?? null, isPrimary: false, active: true },
+        data: { label, guildId, region: region ?? null, isPrimary: primary, active: true },
       })
     }
-    const commandStatus = await registerCommandsForGuild(guildId, 'region')
+    const commandStatus = await registerCommandsForGuild(guildId, primary ? 'primary' : 'region')
     return NextResponse.json({
       success: true,
       server: { id: doc.id, label: doc.label, guildId: doc.guildId },

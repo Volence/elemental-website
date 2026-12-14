@@ -1,0 +1,117 @@
+import { expect, test } from '@playwright/test'
+
+const env = process.env
+const baseURL = env.E2E_BASE_URL || 'http://127.0.0.1:3000'
+test.use({ baseURL, viewport: { width: 390, height: 844 }, timezoneId: 'America/New_York' })
+test.skip(!env.E2E_PRODUCTION_TEAM || !env.E2E_ROLE_PASSWORD || !env.E2E_CASTER || !env.E2E_LEAD ||
+  !env.E2E_ADMIN_EMAIL || !['localhost', '127.0.0.1'].includes(new URL(baseURL).hostname), 'Disposable production accounts only')
+test.setTimeout(120000)
+
+test('signup and assignment stay tied to one time, even across an edit, withdrawal and reschedule', async ({ page, browser, request }) => {
+  const dashboard = '/admin/globals/production-dashboard'
+  const lead = await browser.newPage({ baseURL })
+  const login = (client: typeof request, email: string, password = env.E2E_ROLE_PASSWORD) =>
+    client.post('/api/people/login', { data: { email, password } })
+  expect((await login(request, env.E2E_ADMIN_EMAIL!, env.E2E_ADMIN_PASSWORD)).ok()).toBeTruthy()
+  expect((await login(lead.request, env.E2E_LEAD!)).ok()).toBeTruthy()
+  const caster = await login(page.request, env.E2E_CASTER!)
+  const { user } = await caster.json()
+  const slotTime = '2035-01-02T19:30:00.000Z'
+  const later = '2035-01-09T19:30:00.000Z'
+  const ids: number[] = []
+  const signup = '/api/production/staff-signup'
+  const assignment = '/api/production/assignment'
+  const read = async (id: number) => (await (await request.get('/api/matches/' + id + '?depth=0')).json()).productionWorkflow
+  const data = { matchIds: ids, slotTime, roles: { caster: true, casterStyle: 'color' } }
+  const patch = async (id: number, changes: object) => {
+    expect((await request.patch('/api/matches/' + id, { data: changes })).ok()).toBeTruthy()
+  }
+  try {
+    for (const opponent of ['Signup Alpha', 'Signup Bravo']) {
+      const created = await request.post('/api/matches', { data: {
+        team1Type: 'internal', team1Internal: Number(env.E2E_PRODUCTION_TEAM), team2Type: 'external', team2External: opponent,
+        date: slotTime, region: 'NA', league: 'Expert', status: 'scheduled',
+      } })
+      expect(created.ok()).toBeTruthy()
+      ids.push((await created.json()).doc.id)
+    }
+    await patch(ids[1], { date: later })
+    expect((await page.request.post(signup, { data })).status()).toBe(409)
+    for (const id of ids) expect((await read(id)).casterSignups || []).toHaveLength(0)
+    await patch(ids[1], { date: slotTime, status: 'cancelled' })
+    expect((await page.request.post(signup, { data })).status()).toBe(409)
+    expect((await read(ids[0])).casterSignups || []).toHaveLength(0)
+    await patch(ids[1], { status: 'scheduled' })
+    await lead.goto(dashboard + '?tab=weekly')
+    const priority = lead.getByRole('combobox', { name: /Priority for .*Signup Alpha/ })
+    await expect(priority).toBeVisible({ timeout: 30000 })
+    const writes = await Promise.all([
+      page.request.post(signup, { data }),
+      lead.request.post(signup, { data: { ...data, roles: { producer: true } } }),
+    ])
+    expect(writes.every(r => r.ok())).toBeTruthy()
+    await priority.selectOption('high')
+    await expect.poll(async () => (await read(ids[0])).priority).toBe('high')
+    for (const id of ids) {
+      const pw = await read(id)
+      expect(pw.producerSignups).toHaveLength(1)
+      expect(pw.casterSignups).toMatchObject([{ user: user.id, style: 'color' }])
+    }
+    const assign = () => lead.request.post(assignment, { data: { matchId: ids[0], slotTime, userId: user.id, role: 'caster', action: 'assign', style: 'color' } })
+    const withdraw = () => page.request.delete(signup, { data: { matchIds: ids, slotTime, role: 'caster' } })
+    expect((await withdraw()).ok()).toBeTruthy()
+    expect((await assign()).status()).toBe(409)
+    await page.goto(dashboard + '?tab=signups')
+    const row = page.locator('tr').filter({ hasText: 'Signup Alpha' })
+    await expect(row).toContainText('Signup Bravo', { timeout: 30000 })
+    const weekFilter = page.getByLabel('Broadcast week (ET)')
+    if (await weekFilter.count()) {
+      await weekFilter.selectOption('2035-01-01')
+      await expect(page.locator('.staff-signups-v2 tbody tr')).toHaveCount(1)
+    }
+    await row.getByRole('button', { name: 'Sign Up' }).click()
+    const modal = page.getByRole('dialog')
+    await modal.getByLabel('I can cast').check()
+    await modal.getByLabel('I can observe').check()
+    await modal.locator('select').selectOption('color')
+    await page.route('**' + signup, route => route.fulfill({ status: 503, body: 'Temporary failure' }), { times: 1 })
+    await modal.getByRole('button', { name: 'Sign Up' }).click()
+    await expect(modal.getByRole('alert')).toContainText('try again')
+    await expect(modal.getByLabel('I can observe')).toBeChecked()
+    await expect(modal.getByLabel('Casting style')).toHaveValue('color')
+    await modal.getByRole('button', { name: 'Sign Up' }).click()
+    await expect(row).toContainText('Signed Up')
+    await row.getByRole('button', { name: 'Edit roles' }).click()
+    await modal.getByLabel('I can observe').uncheck()
+    await modal.getByRole('button', { name: 'Save changes' }).click()
+    await expect(modal).toHaveCount(0)
+    for (const id of ids) expect((await read(id)).observerSignups || []).toHaveLength(0)
+
+    await lead.goto(dashboard + '?tab=assignment')
+    const card = lead.locator('.assignment-v2__match').filter({ hasText: 'Signup Alpha' })
+    const volunteer = card.getByRole('button', { name: new RegExp(user.name) }).first()
+    await expect(volunteer).toBeVisible({ timeout: 30000 })
+    await volunteer.click()
+    await expect.poll(async () => (await read(ids[0])).assignedCasters?.[0]?.user).toBe(user.id)
+    expect((await withdraw()).status()).toBe(409)
+    await page.reload()
+    await expect(row).toContainText('Awaiting schedule')
+    await patch(ids[1], { date: later, productionWorkflow: { assignedProducers: [user.id], includeInSchedule: true } })
+    await lead.goto(dashboard + '?tab=schedule')
+    await expect(lead.getByLabel('Staff schedule preview')).toContainText('Signup Bravo', { timeout: 30000 })
+    await lead.getByLabel('Broadcast week (ET)').selectOption('2035-01-01')
+    const match = lead.locator('.schedule-builder__match').filter({ hasText: 'Signup Alpha' })
+    await match.getByRole('checkbox').click({ timeout: 30000 })
+    await expect(match.getByRole('checkbox')).toBeChecked({ timeout: 15000 })
+    await expect(lead.getByLabel('Staff schedule preview')).toContainText(user.name)
+    await expect(lead.getByLabel('Staff schedule preview')).not.toContainText('Signup Bravo')
+    await expect.poll(async () => (await read(ids[0])).includeInSchedule).toBe(true)
+    await page.reload()
+    await expect(row).toContainText('Assigned')
+    await expect(page.locator('.staff-signups-v2__assignment-row').filter({ hasText: 'Signup Alpha' })).toContainText('Caster (color)')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+  } finally {
+    for (const id of ids) await request.delete('/api/matches/' + id)
+    await lead.close()
+  }
+})

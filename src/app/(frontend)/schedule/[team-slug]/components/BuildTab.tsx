@@ -1,8 +1,11 @@
 'use client'
 
+import { lineupCoverage } from '@/discord/handlers/schedule-format'
+import { availabilityRevision, responsesSinceBuild } from '@/lib/availability/merge-response'
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { Wrench, Lightbulb, RefreshCw, Save, Send, Loader2, CheckCircle, AlertTriangle, X, Bell, ClipboardList, Plus } from 'lucide-react'
 import { useSchedule } from '@/components/scheduling/ScheduleContext'
+import { availableResponses, isAbsent } from '@/components/scheduling/availability'
 import { suggestLineup } from '@/components/scheduling/AutoLineup'
 import type { RosterEntry } from '@/components/scheduling/types'
 import { ACTIVITY_TYPES, OPPONENT_ACTIVITIES, ANNOUNCEABLE_ACTIVITIES, getActivityLabel, getBlockActivity } from '@/components/ScheduleEditor/types'
@@ -12,10 +15,10 @@ import {
   getSlotPlayerIds,
   computeTrialRoles,
   withTrialSlots,
-  scheduleHasContent,
   setSlotPlayers as setBlockSlotPlayers,
   toggleSlotPlayer as toggleBlockSlotPlayer,
 } from '@/components/scheduling/lineup-roles'
+import { fetchAllDocs } from '@/admin-kit/fetchAll'
 import { DialogA11y } from '@/admin-kit/DialogA11y'
 import './BuildTab.css'
 
@@ -128,7 +131,7 @@ interface DropdownState {
 
 export function BuildTab() {
   const { data, refreshData, viewedCalendar, setBuildDirty } = useSchedule()
-  const { team } = data
+  const { team, absences } = data
 
   const [days, setDays] = useState<DaySchedule[]>([])
   const [opponentTeams, setOpponentTeams] = useState<{ id: number; name: string }[]>([])
@@ -139,6 +142,7 @@ export function BuildTab() {
   const [error, setError] = useState<string | null>(null)
   const [dirty, setDirtyState] = useState(false)
   const dirtyRef = useRef(false)
+  const loadedVersion = useRef<string | null>(null)
   const loadedCalendarRef = useRef<string | number | null>(null)
   const setDirty = useCallback((value: boolean) => {
     dirtyRef.current = value
@@ -171,7 +175,7 @@ export function BuildTab() {
   }, [team.rolePreset, team.customRoles])
 
   // Memoised so derived maps (and the effects keyed on them) stay stable when a calendar has no responses yet.
-  const responses: any[] = useMemo(() => viewedCalendar?.responses || [], [viewedCalendar])
+  const responses: any[] = useMemo(() => availableResponses(viewedCalendar?.responses || [], absences), [viewedCalendar, absences])
 
   const playerMap = useMemo(() => {
     const map: Record<string, string> = {}
@@ -323,11 +327,10 @@ export function BuildTab() {
     const day = days[dayIdx]
     const block = day?.blocks[blockIdx]
     if (!day?.isoDate || !block) return 'none'
-    const coreSlots = block.slots.filter(s => !s.isTrial && s.role !== 'Coach' && s.role !== 'Sub')
-    if (coreSlots.length === 0) return 'none'
-    const filled = coreSlots.filter(s => getSlotPlayerIds(s).length > 0 || (s.isRinger && s.ringerName && s.ringerName !== 'Ringer Needed')).length
-    if (filled >= coreSlots.length) return 'green'
-    if (filled >= coreSlots.length - 1) return 'yellow'
+    const { totalSlots, filledSlots } = lineupCoverage(block.slots)
+    if (!totalSlots) return 'none'
+    if (filledSlots.length === totalSlots) return 'green'
+    if (filledSlots.length === totalSlots - 1) return 'yellow'
     return 'red'
   }, [days])
 
@@ -356,6 +359,7 @@ export function BuildTab() {
     // A refresh (role change, save, reminder) must not clobber edits in progress on this same calendar.
     if (dirtyRef.current && loadedCalendarRef.current === viewedCalendar.id) return
     loadedCalendarRef.current = viewedCalendar.id
+    loadedVersion.current = viewedCalendar.schedule?.lastUpdated ?? null
 
     const parseDate = (s: string) => {
       const [y, m, d] = s.split('T')[0].split('-').map(Number)
@@ -369,16 +373,11 @@ export function BuildTab() {
     }
 
     if (viewedCalendar.schedule?.days?.length) {
-      const fixed = viewedCalendar.schedule.days.map((day: DaySchedule) => {
-        if (!day.isoDate) return day
-        const d = parseDate(day.isoDate)
-        return { ...day, date: formatDayLabel(d) }
-      })
-      if (scheduleHasContent(fixed)) {
-        setDays(fixed)
-        setDirty(false)
-        return
-      }
+      // Keep the saved dates, block times and enabled days even when no seats
+      // are filled yet. Reminder actions look up the exact saved day label.
+      setDays(viewedCalendar.schedule.days)
+      setDirty(false)
+      return
     }
 
     const { dateRange, timeSlots } = viewedCalendar
@@ -400,13 +399,13 @@ export function BuildTab() {
     }
 
     const seeded = withTrialSlots(newDays, trialRoles).days
-    if (viewedCalendar.responses?.length) {
-      setDays(suggestLineup(seeded, team.roster as RosterEntry[], team.subs as RosterEntry[], viewedCalendar.responses))
+    if (responses.length) {
+      setDays(suggestLineup(seeded, team.roster as RosterEntry[], team.subs as RosterEntry[], responses))
     } else {
       setDays(seeded)
     }
     setDirty(false)
-  }, [viewedCalendar, team.scheduleBlocks, createDefaultBlock, team.roster, team.subs, trialRoles])
+  }, [viewedCalendar, team.scheduleBlocks, createDefaultBlock, team.roster, team.subs, trialRoles, responses])
 
   // Keep a trial slot present for every trial role (also covers blocks added later).
   useEffect(() => {
@@ -416,27 +415,24 @@ export function BuildTab() {
 
   useEffect(() => () => setBuildDirty(false), [setBuildDirty])
 
-  useEffect(() => {
-    if (!dirty) return
-    const warn = (e: BeforeUnloadEvent) => {
-      e.preventDefault()
-      e.returnValue = ''
-    }
-    window.addEventListener('beforeunload', warn)
-    return () => window.removeEventListener('beforeunload', warn)
-  }, [dirty])
-
+  const editVersion = useRef(0)
   const markDirty = () => {
+    editVersion.current++
+    setPublished(false)
     setSaved(false)
     setDirty(true)
   }
 
   useEffect(() => {
-    fetch('/api/opponent-teams?limit=100&sort=name')
-      .then(r => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-      .then(data => { if (data?.docs) setOpponentTeams(data.docs) })
-      .catch(() => setError('Could not load the opponent list. You can still type an opponent name.'))
-  }, [])
+    if (!data.authState.canReadOpponents) return
+    const controller = new AbortController()
+    fetchAllDocs<{ id: number; name: string }>('/api/opponent-teams?sort=name&depth=0&select[name]=true', {
+      init: { signal: controller.signal },
+    }).then(setOpponentTeams).catch(() => {
+      if (!controller.signal.aborted) setError('Could not load the opponent list. You can still type an opponent name.')
+    })
+    return () => controller.abort()
+  }, [data.authState.canReadOpponents])
 
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
@@ -742,15 +738,29 @@ export function BuildTab() {
     setDragOverCell(null)
   }
 
+  const absenceConflicts = useMemo(() => {
+    const problems = new Set<string>()
+    for (const day of days) {
+      if (!day.enabled) continue
+      for (const block of day.blocks) {
+        for (const id of block.slots.flatMap(getSlotPlayerIds)) {
+          const player = rosterPlayers.find(p => p.id === id)
+          if (player && isAbsent(absences, player.discordId, day.isoDate)) problems.add(`${player.name} · ${day.date}`)
+        }
+      }
+    }
+    return [...problems]
+  }, [days, rosterPlayers, absences])
+
   const runSuggest = useCallback((currentDays: DaySchedule[]) => {
     if (!viewedCalendar?.responses) return currentDays
     return suggestLineup(
       currentDays,
       team.roster as RosterEntry[],
       team.subs as RosterEntry[],
-      viewedCalendar.responses,
+      responses,
     )
-  }, [viewedCalendar, team.roster, team.subs])
+  }, [viewedCalendar, team.roster, team.subs, responses])
 
   const handleSuggest = () => {
     const suggested = runSuggest(days)
@@ -772,6 +782,7 @@ export function BuildTab() {
 
   const saveSchedule = async (): Promise<boolean> => {
     if (!viewedCalendar) return false
+    const savingVersion = editVersion.current
     setSaving(true)
     setError(null)
     try {
@@ -781,12 +792,20 @@ export function BuildTab() {
         body: JSON.stringify({
           action: 'saveSchedule',
           calendarId: viewedCalendar.id,
-          schedule: { days, lastUpdated: new Date().toISOString() },
+          expectedLastUpdated: loadedVersion.current,
+          expectedAvailability: availabilityRevision(viewedCalendar.responses || []),
+          schedule: { days },
         }),
       })
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}))
+        if (errData.availabilityChanged) await refreshData()
         throw new Error(errData.error || 'Failed to save schedule')
+      }
+      loadedVersion.current = (await res.json()).lastUpdated
+      if (savingVersion !== editVersion.current) {
+        setError('The lineup changed during the save. Save again to include the latest edits.')
+        return false
       }
       setDirty(false)
       setSaved(true)
@@ -815,7 +834,7 @@ export function BuildTab() {
         if (!ok) return
       }
       const { publishScheduleAction } = await import('@/actions/publish-schedule')
-      const result = await publishScheduleAction(Number(viewedCalendar.id))
+      const result = await publishScheduleAction(Number(viewedCalendar.id), loadedVersion.current)
       if (result?.error) throw new Error(result.error)
       setPublished(true)
       setTimeout(() => setPublished(false), 3000)
@@ -832,18 +851,18 @@ export function BuildTab() {
 
   // Like publish: the reminder reads the saved schedule, so unsaved edits are
   // saved first or the ping would go out with yesterday's lineup.
-  const handleSendReminder = async (dayDate: string, blockTime: string) => {
+  const handleSendReminder = async (dayDate: string, blockTime: string, blockId: string) => {
     if (!viewedCalendar) return
-    const key = `${dayDate}|${blockTime}`
+    const key = `${dayDate}|${blockId || blockTime}`
     setReminderSending(key)
     setError(null)
     try {
-      if (dirty) {
+      if (dirty || !viewedCalendar.schedule?.days?.length) {
         const ok = await saveSchedule()
         if (!ok) return
       }
       const { postScrimReminderAction } = await import('@/actions/post-scrim-reminder')
-      const result = await postScrimReminderAction(Number(viewedCalendar.id), dayDate, blockTime)
+      const result = await postScrimReminderAction(Number(viewedCalendar.id), dayDate, blockTime, loadedVersion.current, blockId)
       if (result?.error) throw new Error(result.error)
       setReminderSent(prev => new Set(prev).add(key))
     } catch (err: any) {
@@ -887,7 +906,7 @@ export function BuildTab() {
     )
   }
 
-  const hasChanges = viewedCalendar.availabilityChangedAfterSchedule
+  const hasChanges = responsesSinceBuild(viewedCalendar).length > 0
 
   return (
     <div className="build-tab">
@@ -909,12 +928,12 @@ export function BuildTab() {
           <button className="build-tab__recalc-btn" onClick={handleRecalculate}>
             <RefreshCw size={14} /> Recalculate
           </button>
-          <button className={`build-tab__save-btn ${dirty ? 'build-tab__save-btn--dirty' : ''}`} onClick={handleSave} disabled={saving} title={dirty ? 'You have unsaved changes' : undefined}>
+          <button className={`build-tab__save-btn ${dirty ? 'build-tab__save-btn--dirty' : ''}`} onClick={handleSave} disabled={saving || !!reminderSending || publishing} title={dirty ? 'You have unsaved changes' : undefined}>
             {saving ? <><Loader2 size={14} className="build-tab__spinner" /> Saving...</> :
              saved ? <><CheckCircle size={14} /> Saved!</> :
              <><Save size={14} /> Save{dirty ? ' *' : ''}</>}
           </button>
-          <button className="build-tab__publish-btn" onClick={handlePublish} disabled={publishing || saving}>
+          <button className="build-tab__publish-btn" onClick={handlePublish} disabled={publishing || saving || !!reminderSending || !columns.length}>
             {publishing ? <><Loader2 size={14} className="build-tab__spinner" /> Publishing...</> :
              published ? <><CheckCircle size={14} /> Published!</> :
              <><Send size={14} /> Post to Discord</>}
@@ -923,6 +942,22 @@ export function BuildTab() {
       </div>
 
       {error && <div className="build-tab__error">{error}</div>}
+
+      {absenceConflicts.length > 0 && <div role="alert" className="build-tab__error">
+        Check the lineup before posting. Players marked absent are still assigned.
+        {absenceConflicts.map(problem => <div key={problem}>{problem}</div>)}
+      </div>}
+      <fieldset className="build-tab__days">
+        <legend>Scheduled days</legend>
+        {days.map((day, index) => (
+          <button key={day.isoDate || day.date} type="button" aria-pressed={day.enabled} onClick={() => {
+            setDays(current => current.map((d, i) => i === index ? { ...d, enabled: !d.enabled } : d))
+            markDirty()
+          }}>
+            {day.enabled && <span aria-hidden>✓ </span>}{day.date}
+          </button>
+        ))}
+      </fieldset>
 
       <div className="build-tab__legend">
         <span className="build-tab__legend-item"><span className="build-tab__legend-swatch build-tab__legend-swatch--available" />On the roster</span>
@@ -1324,7 +1359,7 @@ export function BuildTab() {
                 if (!block) return <td key={ci} className="build-tab__cell build-tab__cell--empty" />
                 if (!ANNOUNCEABLE_ACTIVITIES.has(getBlockActivity(block))) return <td key={ci} className={`build-tab__cell build-tab__cell--meta ${col.isFirstOfDay && ci > 0 ? 'build-tab__cell--day-start' : ''}`} />
                 const day = days[col.dayIdx]
-                const remKey = `${day.date}|${block.time}`
+                const remKey = `${day.date}|${block.id || block.time}`
                 const isSending = reminderSending === remKey
                 const wasSent = reminderSent.has(remKey)
 
@@ -1335,8 +1370,8 @@ export function BuildTab() {
                   >
                     <button
                       className={`build-tab__reminder-btn ${wasSent ? 'build-tab__reminder-btn--sent' : ''}`}
-                      disabled={isSending}
-                      onClick={() => handleSendReminder(day.date, block.time)}
+                      disabled={!!reminderSending || saving || publishing}
+                      onClick={() => handleSendReminder(day.date, block.time, block.id)}
                     >
                       {isSending ? (
                         <><Loader2 size={12} className="build-tab__spinner" /> Sending</>
@@ -1400,23 +1435,17 @@ export function BuildTab() {
               const availKey = `${day?.isoDate}|${block.startTime || block.time}`
               const allAvail = availabilityMap[availKey] || []
               const slotAssigned = new Set(getSlotPlayerIds(slot))
-              const exactAvail = new Set(allAvail.filter(a => rolePrimaryMatch(a.role, slot.role)).map(a => a.personId))
-              const familyAvail = new Set(allAvail.filter(a => roleMatchesFamily(a.role, slot.role) && !rolePrimaryMatch(a.role, slot.role)).map(a => a.personId))
-              const respondedIds = new Set(respondedPlayers.map(p => p.id))
-              const exactPlayers = [...rosterPlayers].filter(p => exactAvail.has(p.id) || slotAssigned.has(p.id)).sort((a, b) => {
-                const aAvail = exactAvail.has(a.id) ? 0 : 1
-                const bAvail = exactAvail.has(b.id) ? 0 : 1
-                if (aAvail !== bAvail) return aAvail - bAvail
-                const aResponded = respondedIds.has(a.id) ? 0 : 1
-                const bResponded = respondedIds.has(b.id) ? 0 : 1
-                return aResponded - bResponded
-              })
-              const familyPlayers = [...rosterPlayers].filter(p => familyAvail.has(p.id) && !exactAvail.has(p.id) && !slotAssigned.has(p.id)).sort((a, b) => {
-                const aResponded = respondedIds.has(a.id) ? 0 : 1
-                const bResponded = respondedIds.has(b.id) ? 0 : 1
-                return aResponded - bResponded
-              })
-              const restPlayers = [...rosterPlayers].filter(p => !exactAvail.has(p.id) && !familyAvail.has(p.id) && !slotAssigned.has(p.id))
+              const options = rosterPlayers.map(player => {
+                const vote = allAvail.find(a => a.personId === player.id)
+                const absent = isAbsent(absences, player.discordId, day.isoDate)
+                const exact = vote && rolePrimaryMatch(vote.role, slot.role)
+                const family = vote && roleMatchesFamily(vote.role, slot.role)
+                const label = absent ? 'Absent' : vote?.status === 'maybe' ? 'Maybe' : vote ? 'Available'
+                  : respondedDiscordIds.has(player.discordId) ? 'Unavailable' : 'No response'
+                const rank = slotAssigned.has(player.id) ? -1 : absent ? 5 : !vote ? 4
+                  : vote.status === 'maybe' ? 3 : exact ? 0 : family ? 1 : 2
+                return { player, label, rank, family, exact }
+              }).sort((a, b) => a.rank - b.rank)
               return (
                 <div className="build-tab__dropdown-scroll">
                   {(slotAssigned.size > 0 || slot.isRinger) && (
@@ -1427,51 +1456,19 @@ export function BuildTab() {
                       Clear All
                     </button>
                   )}
-                  {exactPlayers.map(p => (
+                  {options.map(({ player, label, family, exact }) => (
                     <button
-                      key={p.id}
-                      className={`build-tab__dropdown-item ${slotAssigned.has(p.id) ? 'build-tab__dropdown-item--active' : ''} ${!exactAvail.has(p.id) && !slotAssigned.has(p.id) ? 'build-tab__dropdown-item--unavailable' : ''}`}
-                      onClick={() => {
-                        toggleSlotPlayer(openDropdown.dayIdx, openDropdown.blockIdx, openDropdown.slotIdx, p.id)
-                      }}
+                      key={player.id}
+                      aria-pressed={slotAssigned.has(player.id)}
+                      className={`build-tab__dropdown-item ${slotAssigned.has(player.id) ? 'build-tab__dropdown-item--active' : ''}`}
+                      onClick={() => toggleSlotPlayer(openDropdown.dayIdx, openDropdown.blockIdx, openDropdown.slotIdx, player.id)}
                     >
-                      {exactAvail.has(p.id) && <span className="build-tab__dropdown-avail-dot" />}
-                      {p.name}{p.isSub ? ' (S)' : ''}
+                      {player.name}{player.isSub ? ' (Sub)' : ''}
+                      <small className="build-tab__choice-status" data-status={label}>
+                        {label}{label === 'Available' && !exact ? (family ? ' · Related role' : ' · Other role') : ''}
+                      </small>
                     </button>
                   ))}
-                  {familyPlayers.length > 0 && (
-                    <>
-                      <div className="build-tab__dropdown-ringer-divider" />
-                      {familyPlayers.map(p => (
-                        <button
-                          key={p.id}
-                          className={`build-tab__dropdown-item ${slotAssigned.has(p.id) ? 'build-tab__dropdown-item--active' : ''}`}
-                          onClick={() => {
-                            toggleSlotPlayer(openDropdown.dayIdx, openDropdown.blockIdx, openDropdown.slotIdx, p.id)
-                          }}
-                        >
-                          <span className="build-tab__dropdown-avail-dot build-tab__dropdown-avail-dot--family" />
-                          {p.name}{p.isSub ? ' (S)' : ''}
-                        </button>
-                      ))}
-                    </>
-                  )}
-                  {restPlayers.length > 0 && (
-                    <>
-                      <div className="build-tab__dropdown-ringer-divider" />
-                      {restPlayers.map(p => (
-                        <button
-                          key={p.id}
-                          className={`build-tab__dropdown-item build-tab__dropdown-item--unavailable`}
-                          onClick={() => {
-                            toggleSlotPlayer(openDropdown.dayIdx, openDropdown.blockIdx, openDropdown.slotIdx, p.id)
-                          }}
-                        >
-                          {p.name}{p.isSub ? ' (S)' : ''}
-                        </button>
-                      ))}
-                    </>
-                  )}
                   <div className="build-tab__dropdown-ringer-divider" />
                   <button
                     className="build-tab__dropdown-item build-tab__dropdown-item--need-ringer"
