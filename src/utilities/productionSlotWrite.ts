@@ -1,3 +1,4 @@
+import { productionMatchFilter } from '@/utilities/productionEligibility'
 import type { Payload } from 'payload'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import { sql } from 'drizzle-orm'
@@ -43,10 +44,13 @@ export async function withProductionSlot<T>(
     const ids = locked.rows.map(row => row.id)
     if (!matchIds.every(id => ids.includes(id))) throw new SlotConflict()
     const { docs } = await payload.find({
-      collection: 'matches', where: { id: { in: ids } }, sort: 'id', depth: 0,
+      collection: 'matches', where: { and: [{ id: { in: ids } }, productionMatchFilter()] }, sort: 'id', depth: 0,
       pagination: false, req,
     })
-    if (docs.length !== ids.length) throw new SlotConflict()
+    // A retired team sharing this time must neither block another team's
+    // signup nor receive its volunteers. Reject a stale selection explicitly.
+    const eligible = new Set(docs.map(doc => doc.id))
+    if (!matchIds.every(id => eligible.has(id))) throw new SlotConflict()
     const result = await work(docs, req)
     await db.commitTransaction(transactionID)
     return result

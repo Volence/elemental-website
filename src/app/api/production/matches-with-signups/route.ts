@@ -1,3 +1,4 @@
+import { productionMatchFilter } from '@/utilities/productionEligibility'
 import { NextResponse } from 'next/server'
 import { authenticateWithAccess, requireDepartment } from '@/utilities/apiAuth'
 import { scheduleDayStart } from '@/utilities/productionSchedulePost'
@@ -16,6 +17,7 @@ export async function GET() {
       collection: 'matches',
       where: {
         and: [
+          productionMatchFilter(scheduleDayStart()),
           { date: { greater_than_equal: scheduleDayStart().toISOString() } },
           { 'productionWorkflow.isArchived': { not_equals: true } },
           { status: { equals: 'scheduled' } },

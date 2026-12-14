@@ -33,6 +33,7 @@ export function MatchesListTab({ canCreate }: { canCreate: boolean }) {
     setLoading(true)
     try {
       const params = new URLSearchParams({
+        productionOnly: 'true',
         limit: String(limit),
         page: String(page),
         sort: '-date',

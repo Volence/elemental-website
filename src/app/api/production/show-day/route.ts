@@ -1,3 +1,4 @@
+import { productionMatchFilter } from '@/utilities/productionEligibility'
 import { NextResponse } from 'next/server'
 import type { Match } from '@/payload-types'
 import { authenticateWithAccess, requireDepartment } from '@/utilities/apiAuth'
@@ -22,6 +23,7 @@ export async function GET(request: Request) {
     depth: 1,
     where: {
       and: [
+        productionMatchFilter(scheduleDayStart()),
         { status: { not_equals: 'cancelled' } },
         {
           date: {

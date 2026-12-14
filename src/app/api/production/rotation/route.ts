@@ -1,3 +1,5 @@
+import { productionMatchFilter } from '@/utilities/productionEligibility'
+import { scheduleDayStart } from '@/utilities/productionSchedulePost'
 import { NextResponse } from 'next/server'
 import { authenticateWithAccess, requireDepartment } from '@/utilities/apiAuth'
 import { sql } from 'drizzle-orm'
@@ -23,9 +25,12 @@ export async function GET() {
       pagination: false,
       depth: 0,
       where: {
-        or: [
-          { broadcastAiredAt: { exists: true } },
-          { 'productionWorkflow.includeInSchedule': { equals: true } },
+        and: [
+          productionMatchFilter(scheduleDayStart()),
+          { or: [
+            { broadcastAiredAt: { exists: true } },
+            { 'productionWorkflow.includeInSchedule': { equals: true } },
+          ] },
         ],
       },
       select: {

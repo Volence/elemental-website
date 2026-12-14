@@ -17,6 +17,7 @@ export function useProductionMatches<T>({ archived = false, covered = false } = 
     setLoadError(false)
     try {
       const query = new URLSearchParams({
+        productionOnly: 'true',
         'where[date][greater_than_equal]': scheduleDayStart().toISOString(),
         'where[status][equals]': 'scheduled',
         sort: 'date,id',

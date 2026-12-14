@@ -1,3 +1,4 @@
+import { retiredFromProduction } from '@/utilities/productionEligibility'
 import { createHash } from 'node:crypto'
 import { matchDay } from '../utils/matchCommands'
 import {
@@ -86,6 +87,9 @@ async function currentMatch(settings: Settings, id: number, messageId: string) {
   const pw = match?.productionWorkflow
   if (!match || match.status !== 'scheduled' || new Date(match.date) < matchDay().start ||
     !pw?.includeInSchedule || pw.isArchived || !['partial', 'full'].includes(pw.coverageStatus ?? '')) return null
+  const home = match.team1Type === 'external' ? null : match.team1Internal ?? match.team
+  const away = match.team2Type === 'internal' ? match.team2Internal : null
+  if ([home, away].some(team => team && typeof team === 'object' && retiredFromProduction(team))) return null
   return match
 }
 

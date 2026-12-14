@@ -1,3 +1,4 @@
+import { retiredFromProduction } from '@/utilities/productionEligibility'
 import { NextRequest, NextResponse } from 'next/server'
 import { divisionFromRating, isFaceitDivision } from '@/utilities/divisions'
 import { authenticateWithAccess, requireStaffManagerAccess } from '@/utilities/apiAuth'
@@ -21,6 +22,7 @@ export async function POST(req: NextRequest) {
 
     // 2. For each team + tournament combo
     for (const team of teams.docs) {
+      if (retiredFromProduction(team)) continue
       const activeTournaments = team.activeTournaments as any[]
       
       if (!activeTournaments || activeTournaments.length === 0) continue

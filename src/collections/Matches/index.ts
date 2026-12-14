@@ -1,3 +1,5 @@
+import { productionMatchFilter } from '@/utilities/productionEligibility'
+import { scheduleDayStart } from '@/utilities/productionSchedulePost'
 import { matchRegionOptions, matchLeagueOptions } from '@/utilities/matchSearch'
 import { withOrgPrefix, cleanMatchTitle } from '@/utilities/teamName'
 import type { CollectionConfig } from 'payload'
@@ -44,6 +46,14 @@ export const Matches: CollectionConfig = {
     },
   },
   hooks: {
+    // Only the production lists opt in. Ordinary match lookups, including
+    // FACEIT sync and historical records, must still find the original game.
+    beforeOperation: [
+      ({ operation, args, req }) => {
+        if (operation !== 'read' || 'id' in args || req.query?.productionOnly !== 'true') return
+        args.where = { and: [args.where ?? {}, productionMatchFilter(scheduleDayStart())] }
+      },
+    ],
     afterChange: [
       createAuditLogHook('matches'),
       // Keep the posted broadcast schedule current. The service is a no-op

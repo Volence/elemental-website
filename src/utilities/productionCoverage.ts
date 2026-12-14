@@ -8,6 +8,7 @@
  * as short-staffed. A lone director still counts as partial coverage.
  */
 
+import { productionMatchFilter } from '@/utilities/productionEligibility'
 import type { Where } from 'payload'
 
 type Rel = number | string | { id?: number | string | null } | null | undefined
@@ -83,6 +84,7 @@ export function producerDirectorOverlap(pw: ProductionRoles): number[] {
  * Payload `and` clause.
  */
 export const ON_BROADCAST_SCHEDULE: Where[] = [
+  productionMatchFilter(),
   { status: { not_in: ['complete', 'cancelled'] } },
   { 'productionWorkflow.isArchived': { not_equals: true } },
   { 'productionWorkflow.includeInSchedule': { equals: true } },

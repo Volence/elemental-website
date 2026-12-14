@@ -6,6 +6,7 @@
  * Two flavours: the staff post (internal channel, real pings) and the public
  * post (announcements, names only).
  */
+import { productionMatchFilter } from '@/utilities/productionEligibility'
 import { withOrgPrefix } from './teamName'
 export { withOrgPrefix } from './teamName'
 import type { Where } from 'payload'
@@ -183,6 +184,7 @@ export function nextBroadcastWeek(now: Date): Date {
 /** Only a background edit can retain played matches, and only within the posted selection. */
 export function scheduleMatchesWhere(since: Date, matchIds?: number[], refreshing = false, before?: Date): Where {
   const and: Where[] = [
+    productionMatchFilter(refreshing ? scheduleDayStart() : undefined),
     { date: { greater_than_equal: since.toISOString() } },
     { 'productionWorkflow.includeInSchedule': { equals: true } },
     { 'productionWorkflow.coverageStatus': { in: ['partial', 'full'] } },

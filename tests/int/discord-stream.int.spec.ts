@@ -57,10 +57,11 @@ it('uses the selected URL even when streams are reordered', async () => {
     content: expect.stringContaining('https://example.org/one'), allowedMentions: { roles: ['333'] },
   }))
 })
-it.each(['cancelled', 'rescheduled', 'unselected', 'uncovered', 'replaced post', 'changed destination', 'access revoked'])(
+it.each(['cancelled', 'retired team', 'rescheduled', 'unselected', 'uncovered', 'replaced post', 'changed destination', 'access revoked'])(
   'checks again before publishing when %s', async reason => {
     const choose = await pick()
     if (reason === 'cancelled') db.findByID.mockResolvedValue({ ...match, status: 'cancelled' })
+    if (reason === 'retired team') db.findByID.mockResolvedValue({ ...match, team1Internal: { name: 'Inferno', active: false, faceitEnabled: false } })
     if (reason === 'rescheduled') db.findByID.mockResolvedValue({ ...match, date: new Date(Date.now() + 86400000).toISOString() })
     if (reason === 'unselected') db.findGlobal.mockResolvedValue({ ...settings, schedulePost: { ...settings.schedulePost, matchIds: '9' } })
     if (reason === 'uncovered') db.findByID.mockResolvedValue({ ...match, productionWorkflow: { includeInSchedule: true, coverageStatus: 'none' } })

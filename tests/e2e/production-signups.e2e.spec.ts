@@ -266,3 +266,103 @@ test('broadcast confirmation is lead-only and updates both internal teams until 
     await admin.close()
   }
 })
+
+test('retiring a team removes its imported season from production without deleting matches or blocking another team in the slot', async ({
+  page,
+  request,
+}) => {
+  const login = async (client: typeof request, email: string, password = env.E2E_ROLE_PASSWORD) =>
+    expect(
+      (await client.post('/api/people/login', { data: { email, password } })).ok(),
+    ).toBeTruthy()
+  await login(request, env.E2E_ADMIN_EMAIL!, env.E2E_ADMIN_PASSWORD)
+  await login(page.request, env.E2E_LEAD!)
+  const create = async (collection: string, data: object) => {
+    const res = await request.post('/api/' + collection, { data })
+    expect(res.ok()).toBeTruthy()
+    return (await res.json()).doc.id as number
+  }
+  const name = 'Retired ' + Date.now()
+  const team = await create('teams', { name, region: 'EMEA', active: true, faceitEnabled: false })
+  const ids: number[] = []
+  const date = '2035-01-02T19:30:00.000Z'
+  const workflow = {
+    includeInSchedule: true,
+    assignedObservers: [(await (await page.request.get('/api/access/me')).json()).personId],
+  }
+  const add = async (changes: object) => {
+    const id = await create('matches', {
+      team1Type: 'internal',
+      team1Internal: team,
+      team2Type: 'external',
+      team2External: 'Visitors',
+      date,
+      region: 'EMEA',
+      league: 'Expert',
+      status: 'scheduled',
+      ...changes,
+    })
+    ids.push(id)
+    return id
+  }
+  const visible = async (url: string, key = 'docs') => {
+    const response = await page.request.get(url)
+    expect(response.ok()).toBeTruthy()
+    const rows = (await response.json())[key]
+    return rows
+      .map((row: { id: number }) => row.id)
+      .filter((id: number) => ids.includes(id))
+      .sort((a: number, b: number) => a - b)
+  }
+  const included = async () =>
+    (await (await page.request.get('/api/production/schedule-post')).json()).matchIds.filter(
+      (id: number) => ids.includes(id),
+    )
+  const setTeam = async (changes: object) =>
+    expect((await request.patch('/api/teams/' + team, { data: changes })).ok()).toBeTruthy()
+  const signup = '/api/production/matches-with-signups'
+  const list =
+    '/api/matches?productionOnly=true&limit=100&depth=0&where[date][greater_than_equal]=2034-01-01'
+  try {
+    const first = await add({
+      productionWorkflow: workflow,
+      syncedFromFaceit: true,
+      faceitMatchId: 'test-' + team,
+    })
+    const later = await add({ team1Internal: null, team, date: '2035-03-20T19:30:00.000Z' })
+    const other = await add({ team1Internal: Number(env.E2E_PRODUCTION_TEAM) })
+    const secondSide = await add({
+      team1Internal: Number(env.E2E_PRODUCTION_TEAM),
+      team2Type: 'internal',
+      team2Internal: team,
+    })
+    const played = await add({ status: 'complete', date: '2034-04-04T19:30:00.000Z' })
+    expect(await visible(signup)).toEqual([first, later, other, secondSide])
+    expect(await included()).toEqual([first])
+    await setTeam({ active: false, faceitEnabled: true })
+    expect(await visible(signup)).toEqual([first, later, other, secondSide])
+    await setTeam({ faceitEnabled: false })
+    expect(await visible(signup)).toEqual([other])
+    expect(await visible(list)).toEqual([other, played])
+    expect(await included()).toEqual([])
+    expect(await visible('/api/production/show-day?week=2035-01-01', 'shifts')).toEqual([])
+    await page.goto('/admin/globals/production-dashboard')
+    await expect(page.getByRole('heading', { name: 'Weekly View' })).toBeVisible({ timeout: 30000 })
+    await expect(page.locator('.pw-panel')).toContainText('Visitors', { timeout: 20000 })
+    await expect(page.locator('.pw-panel')).not.toContainText(name)
+    const volunteer = async (id: number) =>
+      page.request.post('/api/production/staff-signup', {
+        data: { matchId: id, slotTime: date, roles: { producer: true } },
+      })
+    expect((await volunteer(first)).status()).toBe(409)
+    expect((await volunteer(other)).ok()).toBeTruthy()
+    const stored = await (await request.get('/api/matches/' + first + '?depth=0')).json()
+    expect(stored.status).toBe('scheduled')
+    expect(stored.productionWorkflow.producerSignups ?? []).toHaveLength(0)
+    await setTeam({ active: true })
+    expect(await visible(signup)).toEqual([first, later, other, secondSide])
+  } finally {
+    for (const id of ids) await request.delete('/api/matches/' + id)
+    await request.delete('/api/teams/' + team)
+  }
+})

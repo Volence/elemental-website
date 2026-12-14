@@ -1,3 +1,4 @@
+import { productionMatchFilter } from '@/utilities/productionEligibility'
 import { describe, it, expect } from 'vitest'
 import {
   buildSchedulePosts,
@@ -31,7 +32,7 @@ describe('scheduleMatchesWhere', () => {
   ]
   it('only posts upcoming, checked, covered matches in the selection', () => {
     expect(scheduleMatchesWhere(since, [11, 12]).and).toEqual([
-      ...criteria, { id: { in: [11, 12] } },
+      productionMatchFilter(), ...criteria, { id: { in: [11, 12] } },
       { 'productionWorkflow.isArchived': { not_equals: true } },
       { status: { not_in: ['complete', 'cancelled'] } },
     ])
@@ -39,7 +40,7 @@ describe('scheduleMatchesWhere', () => {
 
   it('retains played matches on automatic edits only within the posted selection', () => {
     expect(scheduleMatchesWhere(since, [11, 12], true).and).toEqual([
-      ...criteria, { id: { in: [11, 12] } }, { status: { not_equals: 'cancelled' } },
+      productionMatchFilter(scheduleDayStart()), ...criteria, { id: { in: [11, 12] } }, { status: { not_equals: 'cancelled' } },
     ])
   })
 })
