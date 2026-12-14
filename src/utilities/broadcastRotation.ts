@@ -15,10 +15,29 @@ export type Rotation = {
   planned: { id: number; date: string }[]
 }
 
-export function internalTeams(m: ScheduleMatch) {
+// FACEIT creates a separate home record for each ELMT team in the same room.
+// Only use the peer for rotation. Signups, selection and publishing stay on the chosen row.
+export type BroadcastPeers = Record<number, { matchId: number; teamId: number }>
+
+export function broadcastPeers(
+  pairs: { match_ids: number[]; team_ids: number[] }[],
+): BroadcastPeers {
+  const peers: BroadcastPeers = {}
+  for (const {
+    match_ids: [a, b],
+    team_ids: [home, away],
+  } of pairs) {
+    peers[a] = { matchId: b, teamId: away }
+    peers[b] = { matchId: a, teamId: home }
+  }
+  return peers
+}
+
+export function internalTeams(m: ScheduleMatch, peers?: BroadcastPeers) {
   const sides = [
     m.team1Type !== 'external' && (m.team1Internal || m.team),
     m.team2Type !== 'external' && m.team2Internal,
+    peers?.[m.id]?.teamId,
   ]
   const ids = sides.map((t) => (typeof t === 'number' ? t : t && t.id))
   return [...new Set(ids.filter((id): id is number => typeof id === 'number'))]
@@ -51,6 +70,7 @@ export function buildRotation(
   teams: Pick<Rotation, 'id' | 'name' | 'region'>[],
   matches: Broadcast[],
   now: Date,
+  peers: BroadcastPeers = {},
 ) {
   const map = new Map<number, Rotation>()
   for (const team of teams)
@@ -63,26 +83,39 @@ export function buildRotation(
       total: 0,
       planned: [],
     })
+  const aired = new Set<number>()
+  const planned = new Set<number>()
   for (const m of matches) {
     if (m.status === 'cancelled') continue
-    for (const id of internalTeams(m)) {
+    const key = Math.min(m.id, peers[m.id]?.matchId ?? m.id)
+    const confirmed = !!m.broadcastAiredAt && Date.parse(m.broadcastAiredAt) <= now.getTime()
+    const upcoming =
+      !confirmed &&
+      m.productionWorkflow?.includeInSchedule &&
+      Date.parse(m.date) >= now.getTime() &&
+      m.status === 'scheduled' &&
+      !m.productionWorkflow.isArchived &&
+      ['partial', 'full'].includes(m.productionWorkflow.coverageStatus ?? '')
+    if (confirmed) {
+      if (aired.has(key)) continue
+      aired.add(key)
+    } else if (upcoming) {
+      if (planned.has(key)) continue
+      planned.add(key)
+    } else if (!m.productionWorkflow?.includeInSchedule || Date.parse(m.date) >= now.getTime()) {
+      continue
+    }
+    for (const id of internalTeams(m, peers)) {
       const row = map.get(id)
       if (!row) continue
-      if (m.broadcastAiredAt && Date.parse(m.broadcastAiredAt) <= now.getTime()) {
+      if (confirmed && m.broadcastAiredAt) {
         row.total++
         if (!row.lastAired || Date.parse(m.broadcastAiredAt) > Date.parse(row.lastAired))
           row.lastAired = m.broadcastAiredAt
-      } else if (m.productionWorkflow?.includeInSchedule) {
-        if (Date.parse(m.date) < now.getTime()) {
-          if (!row.lastScheduled || Date.parse(m.date) > Date.parse(row.lastScheduled))
-            row.lastScheduled = m.date
-        } else if (
-          m.status === 'scheduled' &&
-          !m.productionWorkflow.isArchived &&
-          ['partial', 'full'].includes(m.productionWorkflow.coverageStatus ?? '')
-        ) {
-          row.planned.push({ id: m.id, date: m.date })
-        }
+      } else if (upcoming) {
+        row.planned.push({ id: m.id, date: m.date })
+      } else if (!row.lastScheduled || Date.parse(m.date) > Date.parse(row.lastScheduled)) {
+        row.lastScheduled = m.date
       }
     }
   }

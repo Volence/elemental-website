@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import {
   buildRotation,
+  broadcastPeers,
   daysSince,
   internalTeams,
   rotationStatus,
@@ -89,4 +90,62 @@ it('uses Eastern calendar days even on daylight saving weekends', () => {
     ).find((t) => t.id === 1)!
     expect(rotationStatus(team, now)).toBe(status)
   }
+})
+
+it('gives both FACEIT teams credit for the selected side without selecting its mirror', () => {
+  const peers = broadcastPeers([{ match_ids: [2127, 2137], team_ids: [1, 2] }])
+  const home: Broadcast = {
+    ...match,
+    id: 2127,
+    team2Type: 'external',
+    team2External: 'ELMT Lunar',
+    team2Internal: null,
+  }
+  const away: Broadcast = {
+    ...home,
+    id: 2137,
+    team1Internal: 2,
+    team2External: 'ELMT',
+    productionWorkflow: { includeInSchedule: false },
+  }
+  expect(internalTeams(home, peers)).toEqual([1, 2])
+  expect(internalTeams(away, peers)).toEqual([2, 1])
+  expect(internalTeams({ ...home, id: 3 }, peers)).toEqual([1])
+  const plans = buildRotation(teams, [home], now, peers)
+  for (const id of [1, 2]) {
+    expect(plans.find((t) => t.id === id)?.planned).toEqual([{ id: 2127, date: home.date }])
+  }
+  expect(away.productionWorkflow?.includeInSchedule).toBe(false)
+  const later = new Date('2026-12-16T17:00:00Z')
+  const unconfirmed = buildRotation(teams, [home], later, peers)
+  expect(unconfirmed.filter((t) => rotationStatus(t, later) === 'Unverified')).toHaveLength(2)
+  for (const side of [home, away]) {
+    const recorded = buildRotation(teams, [{ ...side, broadcastAiredAt: side.date }], later, peers)
+    expect(
+      recorded
+        .filter((t) => t.total === 1)
+        .map((t) => t.id)
+        .sort(),
+    ).toEqual([1, 2])
+  }
+})
+
+it('counts one booking and one broadcast even when both FACEIT rows are marked', () => {
+  const peers = broadcastPeers([{ match_ids: [10, 11], team_ids: [1, 2] }])
+  const sides = [1, 2].map((id): Broadcast => ({
+    ...match,
+    id: id + 9,
+    team1Internal: id,
+    team2Type: 'external',
+    team2Internal: null,
+  }))
+  const booked = buildRotation(teams, sides, now, peers)
+  expect(booked.flatMap((t) => t.planned).map((m) => m.id)).toEqual([10, 10])
+  const aired = buildRotation(
+    teams,
+    sides.map((s) => ({ ...s, broadcastAiredAt: s.date })),
+    new Date('2026-12-20T00:00:00Z'),
+    peers,
+  )
+  expect(aired.map((t) => t.total).sort()).toEqual([0, 1, 1])
 })

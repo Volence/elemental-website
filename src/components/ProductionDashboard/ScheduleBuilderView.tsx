@@ -197,14 +197,14 @@ export function ScheduleBuilderView() {
   const planned = new Map<number, Match[]>()
   for (const m of upcoming) {
     if (!m.productionWorkflow?.includeInSchedule) continue
-    for (const id of internalTeams(m)) {
+    for (const id of internalTeams(m, data?.peers)) {
       if (!planned.has(id)) planned.set(id, [])
       planned.get(id)!.push(m)
     }
   }
   const rows = matches
     .map((m) => {
-      const teams = internalTeams(m).flatMap((id) => byTeam.get(id) ?? [])
+      const teams = internalTeams(m, data?.peers).flatMap((id) => byTeam.get(id) ?? [])
       const rank = Math.max(-Infinity, ...teams.map(waitRank))
       return { m, teams, rank, date: m.date }
     })
