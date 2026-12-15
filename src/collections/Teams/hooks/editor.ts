@@ -14,7 +14,7 @@ export const lockTeamEdit: CollectionBeforeOperationHook = async ({ args, operat
   await db.execute(sql`SELECT id FROM teams WHERE id = ${args.id} FOR UPDATE`)
 }
 
-export const checkTeamEdit: CollectionBeforeValidateHook = ({ data, originalDoc }) => {
+export const checkTeamEdit: CollectionBeforeValidateHook = async ({ data, originalDoc, req }) => {
   if (!data) return
   const base = data._editorBase
   delete data._editorBase
@@ -30,5 +30,27 @@ export const checkTeamEdit: CollectionBeforeValidateHook = ({ data, originalDoc 
   }
   const message = duplicateMembership(data, originalDoc)
   if (message) throw new APIError(message, 400, undefined, true)
+
+  // A filterOptions callback on every person loads a full profile per row,
+  // including unchanged lists. Validate the submitted IDs together instead.
+  const ids = new Set<number>()
+  for (const field of ['manager', 'coaches', 'captain', 'roster', 'subs']) {
+    for (const row of data[field] ?? []) {
+      const id = Number(row?.person?.id ?? row?.person)
+      if (!Number.isSafeInteger(id) || id <= 0) throw new APIError('Choose a valid team member.', 400, undefined, true)
+      ids.add(id)
+    }
+  }
+  if (ids.size) {
+    const { totalDocs } = await req.payload.count({
+      collection: 'people',
+      where: { id: { in: [...ids] } },
+      overrideAccess: false,
+      req,
+    })
+    if (totalDocs !== ids.size) {
+      throw new APIError('A selected team member is no longer available. Review the roster before saving.', 400, undefined, true)
+    }
+  }
   return data
 }

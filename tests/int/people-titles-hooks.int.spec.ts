@@ -27,13 +27,13 @@ describe('raiseRoleForTitles', () => {
 })
 
 describe('enforcePersonAccessChange', () => {
-  const payload = { find: async () => ({ docs: [] }) }
+  const payload = { db: { find: async () => ({ docs: [] }) } }
   const reqFor = (user: any) => ({ user, payload, context: {} }) as any
   const original = { id: 50, role: 'user', titles: [{ title: 'caster' }], departments: {}, teamAccess: [] }
 
   // A team manager: no titles/departments of their own, but manages a team (grants create
   // access and picker access, not canManagePeople or any department lead).
-  const teamManagerPayload = { find: async () => ({ docs: [{ id: 9, manager: [{ person: 3 }], coaches: [], captain: [] }] }) }
+  const teamManagerPayload = { db: { find: async () => ({ docs: [{ id: 9, manager: [{ person: 3 }], coaches: [], captain: [] }] }) } }
   const reqForTeamManager = (user: any) => ({ user, payload: teamManagerPayload, context: {} }) as any
 
   beforeEach(() => {

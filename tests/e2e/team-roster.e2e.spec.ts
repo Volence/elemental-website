@@ -84,6 +84,15 @@ test('manager edits a roster on mobile while another session updates the team', 
     expect((await read()).roster[0].role).toBe(writes[0].ok() ? 'support' : 'tank')
     expect((await patch({ name: 'New Team Name', _editorBase: { name: latest.name } })).ok()).toBeTruthy()
     expect((await read()).slug).toBe(slug)
+
+    // Batch validation must reject missing people, and permission changes
+    // must take effect on the next request from an already-open editor.
+    const editAsManager = (data: object) => page.request.patch(url, { data })
+    expect((await editAsManager({ subs: [{ person: 2147483647 }] })).status()).toBe(400)
+    expect((await read()).subs[0].person).toBe(starter)
+    expect((await patch({ manager: [] })).ok()).toBeTruthy()
+    expect((await editAsManager({ bio: 'No longer a manager' })).status()).toBe(403)
+    expect((await read()).bio).toBe('Another editor')
   } finally {
     await request.delete(url)
   }

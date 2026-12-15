@@ -222,10 +222,6 @@ export const Teams: CollectionConfig = {
                   relationTo: 'people',
                   required: true,
                   hasMany: false,
-                  filterOptions: () => {
-                    // Return empty object to allow all people, but enable server-side filtering
-                    return {}
-                  },
                   admin: {
                     description: 'Link to a person in the People collection. Social links are managed in the People collection.',
                     allowCreate: true,
@@ -246,10 +242,6 @@ export const Teams: CollectionConfig = {
                   relationTo: 'people',
                   required: true,
                   hasMany: false,
-                  filterOptions: () => {
-                    // Return empty object to allow all people, but enable server-side filtering
-                    return {}
-                  },
                   admin: {
                     description: 'Link to a person in the People collection. Social links are managed in the People collection.',
                     allowCreate: true,
@@ -270,10 +262,6 @@ export const Teams: CollectionConfig = {
                   relationTo: 'people',
                   required: true,
                   hasMany: false,
-                  filterOptions: () => {
-                    // Return empty object to allow all people, but enable server-side filtering
-                    return {}
-                  },
                   admin: {
                     description: 'Link to a person in the People collection. Social links are managed in the People collection.',
                     allowCreate: true,
@@ -327,10 +315,6 @@ export const Teams: CollectionConfig = {
                   relationTo: 'people',
                   required: true,
                   hasMany: false,
-                  filterOptions: () => {
-                    // Return empty object to allow all people, but enable server-side filtering
-                    return {}
-                  },
                   admin: {
                     description: 'Link to a person in the People collection. Social links are managed in the People collection.',
                     allowCreate: true,
@@ -372,10 +356,6 @@ export const Teams: CollectionConfig = {
                   relationTo: 'people',
                   required: true,
                   hasMany: false,
-                  filterOptions: () => {
-                    // Return empty object to allow all people, but enable server-side filtering
-                    return {}
-                  },
                   admin: {
                     description: 'Link to a person in the People collection. Social links are managed in the People collection.',
                     allowCreate: true,
@@ -835,11 +815,14 @@ export const Teams: CollectionConfig = {
         }
 
         // Cache logo filename for fast list view display
-        if (data.logo && typeof data.logo === 'number') {
+        if (data.logo && typeof data.logo === 'number' && (data.logo !== relId(originalDoc?.logo) || !originalDoc?.logoFilename)) {
           try {
             const logoAsset = await req.payload.findByID({
               collection: 'graphics-assets',
               id: data.logo,
+              depth: 0,
+              select: { filename: true },
+              req,
             })
             if (logoAsset?.filename) {
               data.logoFilename = logoAsset.filename

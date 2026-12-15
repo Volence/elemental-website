@@ -111,7 +111,7 @@ describe('buildNavAreas', () => {
       import('@/access/teamsCache'),
     ])
     invalidateTeamsCache()
-    const payload = { find: async () => ({ docs: [{ id: 5, manager: [{ person: 12 }], coaches: [], captain: [] }] }) } as any
+    const payload = { db: { find: async () => ({ docs: [{ id: 5, manager: [{ person: 12 }], coaches: [], captain: [] }] }) } } as any
     const teams = await getTeamsForAccess(payload)
 
     const user = { id: 12, role: 'user' }

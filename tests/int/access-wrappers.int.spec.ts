@@ -3,7 +3,7 @@ import { adminOnly, staffManagerOrAbove, department, anyDepartment, teamManager,
 import { getTeamsForAccess, invalidateTeamsCache, peekTeams } from '@/access/teamsCache'
 
 const teams = [{ id: 1, region: 'NA', manager: [{ person: 10 }] }, { id: 2, region: 'EMEA' }]
-const payload = { find: vi.fn(async () => ({ docs: teams })) } as any
+const payload = { db: { find: vi.fn(async () => ({ docs: teams })) } } as any
 const req = (user: any) => ({ user, payload, context: {} }) as any
 
 describe('access wrappers', () => {
@@ -70,24 +70,23 @@ describe('access wrappers', () => {
 
   it('getTeamsForAccess recovers after a rejected fetch', async () => {
     invalidateTeamsCache()
-    const flaky = {
-      find: vi.fn()
-        .mockRejectedValueOnce(new Error('db down'))
-        .mockResolvedValueOnce({ docs: teams }),
-    } as any
+    const find = vi.fn()
+      .mockRejectedValueOnce(new Error('db down'))
+      .mockResolvedValueOnce({ docs: teams })
+    const flaky = { db: { find } } as any
     await expect(getTeamsForAccess(flaky)).rejects.toThrow('db down')
     await expect(getTeamsForAccess(flaky)).resolves.toEqual([
       { id: 1, region: 'NA', manager: [{ person: 10 }], coaches: [], captain: [] },
       { id: 2, region: 'EMEA', manager: [], coaches: [], captain: [] },
     ])
-    expect(flaky.find).toHaveBeenCalledTimes(2)
+    expect(find).toHaveBeenCalledTimes(2)
   })
 })
 
 it('checks current team membership on the next request even when another worker handled the update', async () => {
   invalidateTeamsCache()
   const find = vi.fn().mockResolvedValueOnce({ docs: teams }).mockResolvedValueOnce({ docs: [] })
-  const check = () => teamManager()({ req: { ...req({ id: 10 }), payload: { find } }, id: 1 } as never)
+  const check = () => teamManager()({ req: { ...req({ id: 10 }), payload: { db: { find } } }, id: 1 } as never)
   expect(await check()).toBe(true)
   expect(await check()).toBe(false)
 })
@@ -96,7 +95,7 @@ it('ignores a stale team lookup that finishes after invalidation', async () => {
   invalidateTeamsCache()
   let finish!: (result: { docs: typeof teams }) => void
   const slow = new Promise(resolve => { finish = resolve })
-  const mock = { find: vi.fn().mockReturnValueOnce(slow).mockResolvedValueOnce({ docs: [] }) }
+  const mock = { db: { find: vi.fn().mockReturnValueOnce(slow).mockResolvedValueOnce({ docs: [] }) } }
   const old = getTeamsForAccess(mock as never)
   invalidateTeamsCache()
   await getTeamsForAccess(mock as never)

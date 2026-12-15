@@ -233,16 +233,31 @@ export default function TeamEditor({ canDelete = false }: { canDelete?: boolean 
   return <TeamLoader key={teamId ?? 'new'} teamId={teamId} canDelete={canDelete} />
 }
 
+// Keep the saved row IDs, current names and logo without loading every person's full profile.
+const teamEditorUrl = (id: string) => `/api/teams/${id}?depth=1&populate[people][name]=true`
+
+type League = { id: number; name: string }
+
 function TeamLoader({ teamId, canDelete }: { teamId: string | null; canDelete: boolean }) {
   const [team, setTeam] = useState<Team | null>(null)
   const [loadFailed, setLoadFailed] = useState(false)
   const [retry, setRetry] = useState(0)
   const [revision, setRevision] = useState(0)
+  const [faceitLeagues, setFaceitLeagues] = useState<League[]>([])
+  useEffect(() => {
+    const controller = new AbortController()
+    fetch('/api/faceit-leagues?where[isActive][equals]=true&limit=50&depth=0&sort=name&select[name]=true', { signal: controller.signal })
+      .then(r => r.ok ? r.json() : null)
+      .then(data => { if (data?.docs) setFaceitLeagues(data.docs) })
+      .catch(() => {})
+    return () => controller.abort()
+  }, [])
+
   useEffect(() => {
     if (!teamId) return
     const controller = new AbortController()
     setLoadFailed(false)
-    fetch(`/api/teams/${teamId}?depth=1`, { signal: controller.signal })
+    fetch(teamEditorUrl(teamId), { signal: controller.signal })
       .then(async res => {
         if (!res.ok) throw new Error('Failed to load team')
         const doc = await res.json()
@@ -255,11 +270,11 @@ function TeamLoader({ teamId, canDelete }: { teamId: string | null; canDelete: b
   if (loadFailed) return <div role="alert">Could not load this team. <button onClick={() => setRetry(n => n + 1)}>Retry</button></div>
   if (teamId && !team) return <div style={editorStyles.emptyState}><Loader2 size={32} aria-label="Loading team" /></div>
   return <TeamForm key={revision} teamId={teamId} initial={team} canDelete={canDelete}
-    onSaved={doc => { setTeam(doc); setRevision(n => n + 1) }} saved={revision > 0} />
+    faceitLeagues={faceitLeagues} onSaved={doc => { setTeam(doc); setRevision(n => n + 1) }} saved={revision > 0} />
 }
 
-function TeamForm({ teamId, initial: t, canDelete, onSaved, saved }: {
-  teamId: string | null; initial: Team | null; canDelete: boolean; onSaved: (doc: Team) => void; saved: boolean
+function TeamForm({ teamId, initial: t, canDelete, faceitLeagues, onSaved, saved }: {
+  teamId: string | null; initial: Team | null; canDelete: boolean; faceitLeagues: League[]; onSaved: (doc: Team) => void; saved: boolean
 }) {
   const isNew = !teamId
   const confirm = useConfirm()
@@ -298,14 +313,6 @@ function TeamForm({ teamId, initial: t, canDelete, onSaved, saved }: {
   const [logoUrl, setLogoUrl] = useState<string>(t?.logo?.url ?? '')
   const [logoFilename, setLogoFilename] = useState<string>(t?.logo?.filename ?? t?.logoFilename ?? '')
   const [currentFaceitLeague, setCurrentFaceitLeague] = useState(relationshipId(t?.currentFaceitLeague))
-  const [faceitLeagues, setFaceitLeagues] = useState<Array<{ id: number; name: string }>>([])
-  useEffect(() => {
-    fetch('/api/faceit-leagues?where[isActive][equals]=true&limit=50&depth=0&sort=name')
-      .then(r => r.ok ? r.json() : null)
-      .then(data => { if (data?.docs) setFaceitLeagues(data.docs) })
-      .catch(() => {})
-  }, [])
-
   const values = {
     name, slug, region: region || null, rating, bio, active, discordEmoji,
     competitiveRating: competitiveRating ? Number(competitiveRating) : null,
@@ -352,7 +359,7 @@ function TeamForm({ teamId, initial: t, canDelete, onSaved, saved }: {
         ...Object.fromEntries(fields.map(key => [key, values[key]])),
         _editorBase: Object.fromEntries(fields.map(key => [key, teamField(key, t[key])])),
       }
-      const res = await fetch(teamId ? `/api/teams/${teamId}?depth=1` : '/api/teams', {
+      const res = await fetch(teamId ? teamEditorUrl(teamId) : '/api/teams?depth=0', {
         method: teamId ? 'PATCH' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
       })
       const result = await res.json().catch(() => ({}))

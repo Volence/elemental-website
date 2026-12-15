@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { checkTeamEdit } from '@/collections/Teams/hooks/editor'
 import { carryScheduleRoles, duplicateMembership, teamField } from '@/utilities/teamEditor'
 
 describe('team membership', () => {
@@ -36,5 +37,31 @@ describe('team membership', () => {
     const snapshot = teamField('roster', [{ id: 'a', person: { id: 8, name: 'Rocket' }, role: 'tank', lastScheduleRole: 'ms' }])
     expect(snapshot).toEqual([{ id: 'a', person: 8, role: 'tank' }])
     expect(teamField('coCaptain', { id: 8, name: 'Rocket' })).toBe(8)
+  })
+})
+
+describe('team membership validation on save', () => {
+  it('checks everyone in a single query and counts a captain who plays just once', async () => {
+    const count = vi.fn().mockResolvedValue({ totalDocs: 4 })
+    const req = { payload: { count } }
+    const data = {
+      manager: [{ person: 1 }], coaches: [{ person: 2 }], captain: [{ person: 3 }],
+      roster: [{ person: 3 }], subs: [{ person: 4 }],
+    }
+    await checkTeamEdit({ data, req } as never)
+    expect(count).toHaveBeenCalledTimes(1)
+    const lookup = count.mock.calls[0][0]
+    expect(lookup.req).toBe(req)
+    expect(lookup.collection).toBe('people')
+    expect(lookup.where.id.in.sort()).toEqual([1, 2, 3, 4])
+  })
+
+  it('rejects missing people and skips checks on unrelated patches', async () => {
+    const count = vi.fn().mockResolvedValue({ totalDocs: 0 })
+    const req = { payload: { count } }
+    await checkTeamEdit({ data: { name: 'New name' }, req } as never)
+    expect(count).not.toHaveBeenCalled()
+    const data = { roster: [{ person: 19, role: 'tank' }] }
+    await expect(checkTeamEdit({ data, req } as never)).rejects.toMatchObject({ status: 400 })
   })
 })

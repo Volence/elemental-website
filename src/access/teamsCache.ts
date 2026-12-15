@@ -8,11 +8,12 @@ let inflight: { payload: Payload; result: Promise<AccessTeamInput[]> } | null = 
 let lastKnown: AccessTeamInput[] = []
 
 async function fetchTeams(payload: Payload): Promise<AccessTeamInput[]> {
-  const res = await payload.find({
+  // Resolve permissions from stored IDs. Running collection hooks here would
+  // compute a read-only flag for every team while resolving that very flag.
+  const res = await payload.db.find<AccessTeamInput>({
     collection: 'teams',
     limit: 0,
-    depth: 0,
-    overrideAccess: true,
+    pagination: false,
     select: { name: true, region: true, manager: true, coaches: true, captain: true },
   })
   return res.docs.map((team) => ({

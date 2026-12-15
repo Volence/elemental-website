@@ -18,7 +18,9 @@ it('saves role changes without sending invalid blank selects or overwriting unto
     subs: [{ person: { id: 3, name: 'Nubs' } }],
   }
   let saved: any
+  const requests: string[] = []
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    requests.push(url)
     if (init?.method === 'PATCH') saved = JSON.parse(String(init.body))
     return Response.json(url.startsWith('/api/teams/') ? team : { docs: [] })
   })
@@ -31,6 +33,13 @@ it('saves role changes without sending invalid blank selects or overwriting unto
   expect(saved._editorBase.roster).toEqual([{ person: 2, role: 'dps', id: 'row1' }])
   expect(saved.roster).toEqual([{ person: 2, role: 'support', id: 'row1' }])
   expect(saved).not.toHaveProperty('subs')
+  await screen.findByText('Saved')
+  const teamRequests = requests.filter(url => url.startsWith('/api/teams/'))
+  expect(teamRequests).toHaveLength(2)
+  for (const request of teamRequests) {
+    expect(new URL(request, 'http://localhost').searchParams.get('populate[people][name]')).toBe('true')
+  }
+  expect(requests.filter(url => url.startsWith('/api/faceit-leagues'))).toHaveLength(1)
 })
 
 it('moves a substitute, requires an explicit role and keeps existing row identities', async () => {
